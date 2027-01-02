@@ -1041,6 +1041,8 @@ choices without reading IDs such as `sweep:choice2`:
 A choice between pipelines lists the steps of the variant, each with its operator and
 its parameters. A sweep of the canonical form lists the values of the variant, without
 `operator`. `status` is `scored` or `failed`; the error is in `failed_variants`.
+`node_params` has the parameters that the variant chose, by node, and `error` says why it
+failed or why it has no rank. Both are absent when they are empty.
 The trials of a tuning search have the same records, in their order, with the steps and
 the tried values, the `score` (mean of the fold scores) and the status `pruned` for a
 trial that the optimiser stopped. The error of a failed trial is in `warnings`.
@@ -1059,8 +1061,9 @@ does not cover them; the lineage signs the parameters of each fold.
 
 `score_set.v2.schema.json` allows optional `metric_profile` and `undefined_metrics` in
 `RegressionMetricReport`. Absent/empty values are omitted, preserving existing
-serialized reports and fingerprints. Unknown profile IDs and unknown
-undefined keys or reasons are refused. In the regression profile
+serialized reports and fingerprints. Without a profile, `undefined_metrics` gives the
+reason of each requested score that has no value, such as the R² of a constant truth. Unknown
+profile IDs are refused, and in a profile unknown undefined keys or reasons too. In the regression profile
 `regression_report.population_rmse_ratios.v1`, `r2` is omitted at constant targets with
 reason `constant_target`. Metrics `rpd` and `rpiq` are omitted at zero RMSE with reason
 `zero_rmse`. Defined values remain finite, and RMSE alone is selectable.

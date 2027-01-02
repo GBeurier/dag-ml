@@ -1,5 +1,7 @@
 //! Scheduler-owned coordinates for stacking controllers. Values stay in the
 //! original prediction inputs, including availability and target metadata.
+use std::collections::HashSet;
+
 use super::*;
 use crate::graph::NodeSpec;
 
@@ -141,7 +143,7 @@ pub fn stacking_deliveries<'a>(
         }
         // Controllers bind the rest of each delivery to this same cohort.
         if matches!(delivery, Test | Refit) {
-            let train: BTreeSet<_> = first.values().next().unwrap().sample_ids.iter().collect();
+            let train: HashSet<_> = first.values().next().unwrap().sample_ids.iter().collect();
             let ids = &group.values().next().unwrap().sample_ids;
             if ids.iter().any(|id| train.contains(id)) {
                 return Err(invalid("test delivery overlaps stacking fit samples"));
@@ -191,7 +193,7 @@ pub fn dense_stacking_matrix(
         if !input.unit_ids.is_empty()
             && (input.unit_ids.len() != input.sample_ids.len()
                 || input.unit_ids.iter().zip(&input.sample_ids).any(
-                    |(unit, sample)| !matches!(unit, PredictionUnitId::Sample(id) if id == sample),
+                    |(unit, sample)| !matches!(unit, PredictionUnitId::Sample(id) if same_id(id, sample)),
                 ))
         {
             return Err(DagMlError::OofValidation(format!(
@@ -210,7 +212,11 @@ pub fn dense_stacking_matrix(
             values.extend_from_slice(&input.values[at]);
         }
     }
-    Ok(NumericMatrix { rows, cols, values })
+    Ok(NumericMatrix {
+        rows,
+        cols,
+        values: values.into(),
+    })
 }
 
 fn ordered_keys<'a>(
@@ -289,10 +295,7 @@ fn check_cohort(
     ids: &[SampleId],
     expected: &[SampleId],
 ) -> Result<()> {
-    if ids != expected
-        && (ids.len() != expected.len()
-            || ids.iter().collect::<BTreeSet<_>>() != expected.iter().collect::<BTreeSet<_>>())
-    {
+    if !same_samples(ids, expected) {
         return Err(DagMlError::OofValidation(format!(
             "stacking node `{node}` {delivery:?} inputs disagree with the scheduled sample set"
         )));

@@ -31,7 +31,7 @@
     },
     {
       "path": "docs/contracts/conformal_runtime_calibration.v2.schema.json",
-      "sha256": "7cc5f450a1225d07af5c3fe205231acd5a4f89a0ee45d1fa5d43d9c606e1ffb9",
+      "sha256": "730a7ea468ed08118115863fa7749a4b5851a18d4662df2473f34ffc495803ba",
       "kind": "schema_dependency"
     },
     {
@@ -76,7 +76,7 @@
     },
     {
       "path": "docs/contracts/host_hpo_search_request.schema.json",
-      "sha256": "1acae9467b797fafe1521d1b61c5f959a7aec8bffde898a6a6e5e44e271e676a",
+      "sha256": "0a0caeeda5bbe899822b57f02b353151fce941e7b5e8cdf5031bfcad8bec8674",
       "kind": "host_hpo_search_schema"
     },
     {
@@ -166,7 +166,7 @@
     },
     {
       "path": "docs/contracts/portable_predictor_package.v2.schema.json",
-      "sha256": "325c3124cc196dd194457176bc4cf9c2208b667fdb149d15d7cc69120a7fbebf",
+      "sha256": "53a478d4bc3db06999ac2a1a6990f787b9bb8b49d232db89bae58382e2398e7f",
       "kind": "schema"
     },
     {
@@ -176,7 +176,7 @@
     },
     {
       "path": "docs/contracts/score_set.v2.schema.json",
-      "sha256": "250a227f3eea6c11e190fe146a4dd7824c51e2f3efe27c5e6a46249533c09137",
+      "sha256": "a2a98567586fb1fff8ad29e54cf34f842db9b31e511aab92bafa09787a015661",
       "kind": "schema_dependency"
     },
     {
@@ -211,7 +211,7 @@
     },
     {
       "path": "docs/contracts/training_outcome.v2.schema.json",
-      "sha256": "7e4c5bc87f17ec0a9f71b3bd8ef821e28fb46de01a8f1ad54d3ece012c1b24c3",
+      "sha256": "0653a22559aa8f2e5034be7feaf48b69fae0d9ea40a44d7dee1dd01777cebf3b",
       "kind": "schema_dependency"
     },
     {
@@ -389,5 +389,5 @@
     "d2_no_refit_without_refit_support",
     "d2_no_refit_missing_portable_oof_payload"
   ],
-  "pack_checksum": "f8bc3779e859d03ddec6af5f89f1d01b8b3c6aa3a87ad4b4f8c92f42060914a8"
+  "pack_checksum": "945d653c2c1ac68039dd1d337705363bd9744f53540a63da721b4d39fa2af60d"
 }

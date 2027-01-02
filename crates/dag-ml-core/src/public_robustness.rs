@@ -1,5 +1,7 @@
 //! Frozen-predictor robustness semantics; native owns perturbation kernels.
-use crate::{DagMlError, PortablePredictorPackage, Relations, Result, SampleId};
+use crate::{
+    DagMlError, PortablePredictorPackage, Relations, Result, SampleId, TrainingInfluenceManifest,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -29,6 +31,15 @@ impl FrozenRobustnessScenario {
     }
 }
 
+fn known_influence(package: &PortablePredictorPackage) -> Result<&TrainingInfluenceManifest> {
+    let influence = package.training_influence.as_deref();
+    influence.ok_or_else(|| {
+        crate::without_samples::no_samples(
+            "whether these samples are new to the model cannot be checked",
+        )
+    })
+}
+
 /// Independent inference cannot overlap any physical/origin/group influence
 /// or the held-out calibration cohort. It never grants a new coverage claim.
 pub fn validate_independent_uncertainty_cohort(
@@ -37,8 +48,8 @@ pub fn validate_independent_uncertainty_cohort(
 ) -> Result<()> {
     package.validate()?;
     relations.validate()?;
-    let influenced = package
-        .training_influence
+    let influence = known_influence(package)?;
+    let influenced = influence
         .entries
         .iter()
         .flat_map(|entry| {
@@ -48,8 +59,7 @@ pub fn validate_independent_uncertainty_cohort(
                 .chain(&entry.origin_sample_ids)
         })
         .collect::<BTreeSet<_>>();
-    let groups = package
-        .training_influence
+    let groups = influence
         .entries
         .iter()
         .flat_map(|entry| &entry.group_ids)
@@ -93,8 +103,8 @@ pub fn validate_independent_uncertainty_ids(
     ids: &[SampleId],
 ) -> Result<()> {
     package.validate()?;
-    let influenced = package
-        .training_influence
+    let influence = known_influence(package)?;
+    let influenced = influence
         .entries
         .iter()
         .flat_map(|entry| {

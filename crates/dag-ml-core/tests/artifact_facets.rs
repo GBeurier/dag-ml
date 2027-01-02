@@ -576,9 +576,66 @@ fn exact_member_map_refuses_mutated_or_extra_physical_bytes() {
 }
 
 #[test]
+fn a_model_file_holds_a_package_without_samples_and_no_run() {
+    let (_, complete) = source();
+    let package = complete.without_samples(HostRecord::default()).unwrap();
+    let export = build_model_artifact_facets(&package).unwrap();
+    assert_eq!(
+        export.members.keys().collect::<Vec<_>>(),
+        ["dagml/model.json", "dagml/recipe.json"]
+    );
+    // A package that says nothing of its samples, or says it in one place, is refused.
+    let mut silent = complete;
+    silent.training_influence = None;
+    silent.package_fingerprint = silent.compute_fingerprint().unwrap();
+    let error = silent.validate().unwrap_err().to_string();
+    assert!(
+        error.contains("exactly when its plan has its samples"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_full_refit_without_samples_predicts_and_cannot_tell_an_external_test() {
+    let complete =
+        InitialFullRefitPackage::from_json(std::str::from_utf8(INITIAL).unwrap()).unwrap();
+    let package = complete.without_samples(HostRecord::default()).unwrap();
+    let text = serde_json::to_string(&package).unwrap();
+    for name in ["sample:1", "sample:2", "obs.S00", "plant.", "target:1"] {
+        assert!(!text.contains(name), "{name}");
+    }
+    let package = InitialFullRefitPackage::from_json(&text).unwrap();
+    assert_eq!(package.artifacts, complete.artifacts);
+    build_initial_refit_artifact_facets(&package).unwrap();
+    let cohort = |role| {
+        let record = SampleRelation::new(
+            ObservationId::new("observation:new").unwrap(),
+            SampleId::new("sample:new").unwrap(),
+        );
+        let relations = Relations::from(SampleRelationSet {
+            records: vec![record],
+        });
+        let target = (role == PredictCohortRole::ExternalTest).then(|| "d".repeat(64));
+        let names = vec!["y".to_string()];
+        PredictCohort::from_relations(role, relations, names, "c".repeat(64), target).unwrap()
+    };
+    let inference = cohort(PredictCohortRole::Inference);
+    let envelope = package.predict_envelope(inference).unwrap();
+    let outputs = package.outputs.iter().map(|one| one.output_id.clone());
+    let outputs = outputs.collect::<Vec<_>>();
+    preflight_initial_full_refit_prediction(&package, &envelope, &outputs).unwrap();
+    let error = package
+        .predict_envelope(cohort(PredictCohortRole::ExternalTest))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("does not name the samples"), "{error}");
+}
+
+#[test]
 fn a_package_cannot_borrow_the_outcomes_check_for_changed_influence() {
     let (outcome, mut package) = source();
-    package.training_influence.entries.clear();
+    let influence = package.training_influence.as_mut().unwrap();
+    influence.entries.clear();
     package.package_fingerprint = package.compute_fingerprint().unwrap();
     let error = PortablePredictorPackage::from_record_beside(
         &json!(outcome),

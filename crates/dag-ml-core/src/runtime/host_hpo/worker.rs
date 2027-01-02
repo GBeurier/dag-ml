@@ -231,7 +231,8 @@ pub fn evaluate_host_hpo_worker_task(
         variant.seed.or(task.candidate_plan.campaign.root_seed),
     );
     context.variant_id = Some(variant.variant_id.clone());
-    context.training_score_kinds = TrainingScoreKinds::searching(request.metric);
+    let (metric, kinds) = request.scoring(&task.candidate_plan, controllers, provider)?;
+    context.training_score_kinds = kinds;
     SequentialScheduler.execute_validated_campaign_phase(
         &task.candidate_plan,
         controllers,
@@ -241,7 +242,7 @@ pub fn evaluate_host_hpo_worker_task(
     )?;
     context.collect_cross_fold_validation_scores_for_target(
         plan_oof_partition_mode(&task.candidate_plan),
-        request.metric,
+        &metric,
         Some(&request.target_node),
     )?;
     let scores = context
@@ -378,7 +379,7 @@ pub fn validate_host_hpo_worker_fold_result(
             "worker fold lacks exactly one native target score".into(),
         ));
     };
-    if host_hpo_metric(report, request.objective_name())? != result.score {
+    if report.trial_score(request.objective_name())? != result.score {
         return Err(DagMlError::RuntimeValidation(
             "worker fold score differs from native target report".into(),
         ));
@@ -599,7 +600,7 @@ pub fn complete_host_hpo_worker_window(
                                 "completed worker lacks a feedback fold report".into(),
                             ));
                         };
-                        if host_hpo_metric(report, request.objective_name())? != fold.score {
+                        if report.trial_score(request.objective_name())? != fold.score {
                             return Err(DagMlError::RuntimeValidation(
                                 "completed worker changed a reported fold score".into(),
                             ));
@@ -668,7 +669,7 @@ pub fn complete_host_hpo_worker_window(
                             "pruned worker lacks a native fold report".into(),
                         ));
                     };
-                    if host_hpo_metric(report, request.objective_name())? != *score {
+                    if report.trial_score(request.objective_name())? != *score {
                         return Err(DagMlError::RuntimeValidation(
                             "pruned worker fold feedback differs from native score".into(),
                         ));

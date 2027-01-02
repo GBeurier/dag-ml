@@ -325,7 +325,7 @@ fn auxiliary_prediction_port_matches_primary_cohort_and_does_not_score() {
         ctx.prediction_store.append(block).unwrap();
     }
     collect_result_scores(&mut ctx, &plan, &tested).unwrap();
-    let error = ctx.collect_cross_fold_test_scores(RegressionMetricKind::Rmse);
+    let error = ctx.collect_cross_fold_test_scores(&RegressionMetricKind::Rmse.into());
     assert!(error.unwrap_err().to_string().contains("leaves out"));
     let rows = ctx.leave_out_failed_rows(&plan, std::iter::once(&mut tested));
     assert_eq!(rows.unwrap(), 2);

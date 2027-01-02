@@ -1,3 +1,6 @@
+mod criterion;
+pub(crate) use criterion::Scoring;
+pub use criterion::{Criterion, HostMetric};
 mod diagnostics;
 pub use diagnostics::array_diagnostics;
 mod descriptive;
@@ -16,8 +19,10 @@ mod probability;
 mod scores;
 pub use population_report::*;
 pub(crate) use probability::probability_score;
-pub use scores::ScoredRows;
+pub(crate) use scores::{mean_of_targets, Scorer};
+pub use scores::{reason, target_scales, ScoredRows, Undefined};
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A decision for each binary target of a sample. Aggregate scores are the
@@ -30,16 +35,16 @@ use crate::aggregation::{
     reduce_predictions_across_folds, AggregatedPredictionBlock, PredictionUnitId,
 };
 use crate::error::{DagMlError, Result};
-use crate::fold::{FoldPartitionMode, FoldSet};
+use crate::fold::FoldPartitionMode;
 use crate::ids::{FoldId, NodeId, SampleId, VariantId};
-use crate::metric_provider::{metric_mean, validate_metric_scope};
+use crate::metric_provider::validate_metric_scope;
 use crate::oof::{validate_producer_oof_coverage, PredictionBlock, PredictionPartition};
 use crate::policy::PredictionLevel;
 use crate::runtime::ClassificationProbabilityBlock;
 use crate::selection::{CandidateScore, MetricObjective};
 use crate::Matrix;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RegressionMetricKind {
     Mse,
@@ -72,6 +77,14 @@ pub enum RegressionMetricKind {
     Nmse,
     Nmae,
     Consistency,
+    /// The mean of the errors, with their sign: no value of it is the best.
+    Bias,
+    /// The standard deviation of the measured values over the RMSE. `rpd` divides by the SEP.
+    RpdRmse,
+    /// The interquartile range of the measured values over the RMSE.
+    Rpiq,
+    /// The RMSE over the standard deviation of the target in the training samples.
+    RmseScaled,
     Precision,
     PrecisionMicro,
     PrecisionMacro,
@@ -90,9 +103,9 @@ pub enum RegressionMetricKind {
 }
 
 impl RegressionMetricKind {
-    /// Every metric that can select a model. A run stores the scores of the first seven; it
-    /// computes another one when its selection or its search names it.
-    pub const ALL: [Self; 34] = [
+    /// Every metric. A run stores the scores of the first seven; it computes another one when its
+    /// selection or its search names it.
+    pub const ALL: [Self; 38] = [
         Self::Mse,
         Self::Rmse,
         Self::Mae,
@@ -112,6 +125,10 @@ impl RegressionMetricKind {
         Self::Nmse,
         Self::Nmae,
         Self::Consistency,
+        Self::Bias,
+        Self::RpdRmse,
+        Self::Rpiq,
+        Self::RmseScaled,
         Self::Precision,
         Self::PrecisionMicro,
         Self::PrecisionMacro,
@@ -131,6 +148,12 @@ impl RegressionMetricKind {
 
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|metric| metric.name() == name)
+    }
+
+    /// The metrics of a task, in the order of the documentation.
+    pub fn for_task(classification: bool) -> impl Iterator<Item = Self> {
+        let metrics = Self::ALL.into_iter();
+        metrics.filter(move |metric| metric.is_regression() != classification)
     }
 
     pub fn name(self) -> &'static str {
@@ -154,6 +177,10 @@ impl RegressionMetricKind {
             Self::Nmse => "nmse",
             Self::Nmae => "nmae",
             Self::Consistency => "consistency",
+            Self::Bias => "bias",
+            Self::RpdRmse => "rpd_rmse",
+            Self::Rpiq => "rpiq",
+            Self::RmseScaled => "rmse_scaled",
             Self::Precision => "precision",
             Self::PrecisionMicro => "precision_micro",
             Self::PrecisionMacro => "precision_macro",
@@ -185,24 +212,49 @@ impl RegressionMetricKind {
     /// Whether the metric measures the error of a number, and not the one of a class.
     pub fn is_regression(self) -> bool {
         use RegressionMetricKind::*;
-        matches!(self, Mse | Rmse | Mae | R2)
-            || matches!(
-                self,
-                Mape | MedianAe | MaxError | ExplainedVariance | Sep | Rpd
-            )
-            || matches!(
-                self,
-                PearsonR | SpearmanR | Nrmse | Nmse | Nmae | Consistency
-            )
+        matches!(
+            self,
+            Mse | Rmse
+                | Mae
+                | R2
+                | Mape
+                | MedianAe
+                | MaxError
+                | ExplainedVariance
+                | Sep
+                | Rpd
+                | PearsonR
+                | SpearmanR
+                | Nrmse
+                | Nmse
+                | Nmae
+                | Consistency
+                | Bias
+                | RpdRmse
+                | Rpiq
+                | RmseScaled
+        )
     }
 
-    pub fn objective(self) -> MetricObjective {
+    /// Which values are the best. A signed bias has no order.
+    pub fn objective(self) -> Option<MetricObjective> {
         use RegressionMetricKind::*;
         match self {
-            Mse | Rmse | Mae | Mape | MedianAe | MaxError | Sep | Nrmse | Nmse | Nmae
-            | HammingLoss | LogLoss => MetricObjective::Minimize,
-            _ => MetricObjective::Maximize,
+            Bias => None,
+            Mse | Rmse | RmseScaled | Mae | Mape | MedianAe | MaxError | Sep | Nrmse | Nmse
+            | Nmae | HammingLoss | LogLoss => Some(MetricObjective::Minimize),
+            _ => Some(MetricObjective::Maximize),
         }
+    }
+
+    /// The objective of a metric that ranks models.
+    pub(crate) fn ranking_objective(self) -> Result<MetricObjective> {
+        self.objective().ok_or_else(|| {
+            DagMlError::CampaignValidation(format!(
+                "`{}` has no best direction, so it cannot select a model",
+                self.name()
+            ))
+        })
     }
 
     /// Resolve and validate the canonical metric/objective/output-kind matrix
@@ -222,7 +274,7 @@ impl RegressionMetricKind {
             crate::training::PredictionKind::ClassProbability
             | crate::training::PredictionKind::DecisionScore => false,
         };
-        if objective != metric.objective() || !kind_compatible {
+        if Some(objective) != metric.objective() || !kind_compatible {
             return Err(DagMlError::CampaignValidation(format!(
                 "selection metric `{name}` with objective {objective:?} is not supported for {prediction_kind:?} output"
             )));
@@ -447,7 +499,7 @@ pub struct RegressionMetricReport {
     /// Opt-in reporting definitions; absent on every legacy/default report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metric_profile: Option<String>,
-    /// Undefined values are omitted from metrics and carry a closed reason code.
+    /// Why a requested score has no value. A reporting profile has its own codes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub undefined_metrics: BTreeMap<String, String>,
 }
@@ -487,7 +539,7 @@ impl RegressionMetricReport {
                 self.target_width
             )));
         }
-        if self.metrics.is_empty() {
+        if self.metrics.is_empty() && self.undefined_metrics.is_empty() {
             return Err(DagMlError::OofValidation(
                 "regression metric report has no metrics".to_string(),
             ));
@@ -532,11 +584,16 @@ impl RegressionMetricReport {
                 return Err(DagMlError::OofValidation(
                     "profile report requires finite rmse".into(),
                 ));
+            } else if let Some((metric, code)) = self.undefined_metrics.iter().find(|entry| {
+                !matches!(
+                    (entry.0.as_str(), entry.1.as_str()),
+                    ("r2", "constant_target") | ("rpd" | "rpiq", "zero_rmse")
+                )
+            }) {
+                return Err(DagMlError::OofValidation(format!(
+                    "unknown undefined metric/reason `{metric}` / `{code}`"
+                )));
             }
-        } else if !self.undefined_metrics.is_empty() {
-            return Err(DagMlError::OofValidation(
-                "undefined metrics require metric_profile".into(),
-            ));
         }
         for (metric, reason) in &self.undefined_metrics {
             if self.metrics.contains_key(metric) {
@@ -544,60 +601,56 @@ impl RegressionMetricReport {
                     "metric `{metric}` is both defined and undefined"
                 )));
             }
-            if !matches!(
-                (metric.as_str(), reason.as_str()),
-                ("r2", "constant_target") | ("rpd" | "rpiq", "zero_rmse")
-            ) {
+            if metric.trim().is_empty() || reason.trim().is_empty() {
                 return Err(DagMlError::OofValidation(format!(
-                    "unknown undefined metric/reason `{metric}` / `{reason}`"
+                    "undefined metric `{metric}` has no reason"
                 )));
             }
         }
         Ok(())
     }
 
-    /// Remove the R2 of a validation fold in which the truth of a target has no variance, as with
-    /// one scored row. Its value would only tell whether the predictions are exact. The R2 of
-    /// several targets is the mean of theirs, so it is undefined with one of them.
-    pub fn withhold_undefined_fold_r2(&mut self, targets: &RegressionTargetBlock) {
-        if self.partition != PredictionPartition::Validation {
-            return;
-        }
-        let r2 = RegressionMetricKind::R2.name();
-        let names = target_metric_names(self.target_width, &self.target_names);
-        for (column, name) in names.iter().enumerate() {
-            let masks = targets.validity_masks.as_ref();
-            let truth = targets
-                .values
-                .iter()
-                .enumerate()
-                .filter(|(row, _)| masks.is_none_or(|masks| masks[*row][column]))
-                .map(|(_, values)| values[column])
-                .collect::<Vec<_>>();
-            if total_sum_of_squares(&truth) == 0.0 {
-                self.metrics.remove(&format!("{r2}:{name}"));
-                self.metrics.remove(r2);
-            }
+    /// Keep the scores of these metrics, with those of each target, and the reasons of the absent
+    /// ones.
+    pub(crate) fn retain_metrics(&mut self, keep: impl Fn(&str) -> bool) {
+        let kept = |name: &str| keep(name.split(':').next().unwrap_or(name));
+        self.metrics.retain(|name, _| kept(name));
+        self.undefined_metrics.retain(|name, _| kept(name));
+    }
+
+    /// Refuse to rank by a metric that has no value here.
+    pub(crate) fn refuse_undefined(&self, metric: &str) -> Result<()> {
+        let name = RegressionMetricKind::from_name(metric).map_or(metric, |known| known.name());
+        match self.undefined_metrics.contains_key(name) {
+            true => self.score(name).map(drop),
+            false => Ok(()),
         }
     }
 
-    /// Whether the R2 of this validation report is undefined. Reports of earlier versions hold a
-    /// value for a single row, so the row count decides. A constant truth is known by the withheld
-    /// R2: the scorer always computes the four numeric metrics together.
-    pub(crate) fn fold_r2_is_undefined(&self) -> bool {
-        self.partition == PredictionPartition::Validation
-            && (self.row_count < MIN_R2_FOLD_ROWS || r2_is_withheld(&self.metrics))
+    /// The score that a choice reads, or why this report has none.
+    pub(crate) fn score(&self, metric: &str) -> Result<f64> {
+        if let Some(score) = self.metrics.get(metric) {
+            return Ok(*score);
+        }
+        let rows = self.row_count;
+        let place = match &self.fold_id {
+            Some(fold) => format!(" in the fold `{fold}` ({rows} scored)"),
+            None => format!(" over {rows} scored rows"),
+        };
+        let reason = self.undefined_metrics.get(metric).map(String::as_str);
+        Err(DagMlError::OofValidation(no_choice(metric, &place, reason)))
     }
 
-    /// Refuse to choose anything from the undefined R2 of this validation fold.
-    pub(crate) fn refuse_undefined_fold_r2(&self, metric: &str) -> Result<()> {
-        if is_r2(metric) && self.fold_r2_is_undefined() {
-            return Err(undefined_fold_r2(
-                self.fold_id.as_ref().map(FoldId::as_str),
-                self.row_count,
-            ));
-        }
-        Ok(())
+    /// [`Self::score`] for a trial of a search: a trial without a value fails, with its reason, and
+    /// the search goes on.
+    pub(crate) fn trial_score(&self, metric: &str) -> Result<f64> {
+        self.score(metric).map_err(|error| {
+            let Some(reason) = self.undefined_metrics.get(metric) else {
+                return error;
+            };
+            let summary = format!("`{metric}` is undefined: {reason}");
+            DagMlError::operator_failure(error.to_string(), &summary)
+        })
     }
 
     pub fn into_candidate_score(self, candidate_id: impl Into<String>) -> Result<CandidateScore> {
@@ -683,26 +736,26 @@ pub fn score_regression_prediction_block(
     targets: &RegressionTargetBlock,
     metrics: &[RegressionMetricKind],
 ) -> Result<RegressionMetricReport> {
-    score_sample_block(predictions, targets, metrics, false, None)
+    score_sample_block(predictions, targets, &metrics.into(), false, None)
 }
 
 pub(crate) fn score_sample_block(
     predictions: &PredictionBlock,
     targets: &RegressionTargetBlock,
-    metrics: &[RegressionMetricKind],
+    scoring: &Scoring,
     binary_targets: bool,
     probabilities: Option<&ClassificationProbabilityBlock>,
 ) -> Result<RegressionMetricReport> {
-    let width = validate_sample_prediction_block(predictions)?;
+    let width = predictions.validate_content()?;
     let prediction_units = predictions
         .sample_ids
         .iter()
         .cloned()
         .map(PredictionUnitId::Sample)
         .collect::<Vec<_>>();
-    let mut report = score_regression_rows(
+    score_rows(
         PredictionRows {
-            classes: probabilities.map_or(&[], |p| p.class_labels.as_slice()),
+            probabilities,
             level: PredictionLevel::Sample,
             unit_ids: &prediction_units,
             values: &predictions.values,
@@ -717,13 +770,9 @@ pub(crate) fn score_sample_block(
             },
         },
         targets,
-        metrics,
+        scoring,
         binary_targets,
-    )?;
-    if let Some(probabilities) = probabilities {
-        add_probability_scores(&mut report, probabilities, targets, metrics);
-    }
-    Ok(report)
+    )
 }
 
 /// Score the emitted numeric feature as usual, but use an attested complete
@@ -734,6 +783,15 @@ pub fn score_prediction_with_class_probabilities(
     probabilities: &ClassificationProbabilityBlock,
     targets: &RegressionTargetBlock,
     metrics: &[RegressionMetricKind],
+) -> Result<RegressionMetricReport> {
+    score_with_class_probabilities(predictions, probabilities, targets, &metrics.into())
+}
+
+pub(crate) fn score_with_class_probabilities(
+    predictions: &PredictionBlock,
+    probabilities: &ClassificationProbabilityBlock,
+    targets: &RegressionTargetBlock,
+    scoring: &Scoring,
 ) -> Result<RegressionMetricReport> {
     probabilities.validate()?;
     if probabilities.producer_node != predictions.producer_node
@@ -757,7 +815,7 @@ pub fn score_prediction_with_class_probabilities(
                 "hard decisions must belong to the attested class axis".to_string(),
             ));
         }
-        return score_sample_block(predictions, targets, metrics, false, Some(probabilities));
+        return score_sample_block(predictions, targets, scoring, false, Some(probabilities));
     }
     let by_sample = probabilities
         .sample_ids
@@ -777,75 +835,47 @@ pub fn score_prediction_with_class_probabilities(
         .collect();
     let mut label_block = predictions.clone();
     label_block.values = class_values;
-    let classification_metrics = metrics
+    // The numeric errors read the emitted feature. Everything else reads the decisions.
+    let (numeric, classes) = scoring
+        .metrics
         .iter()
         .copied()
-        .filter(|metric| !metric.is_regression())
-        .collect::<Vec<_>>();
-    let class_report = score_sample_block(
-        &label_block,
-        targets,
-        &classification_metrics,
-        false,
-        Some(probabilities),
-    )?;
-    let mut report = score_regression_prediction_block(predictions, targets, metrics)?;
-    for (metric, value) in class_report.metrics {
-        report.metrics.insert(metric, value);
+        .partition::<Vec<_>, _>(|metric| metric.is_regression());
+    let classes = Scoring {
+        metrics: classes,
+        ..scoring.clone()
+    };
+    if numeric.is_empty() {
+        return score_sample_block(&label_block, targets, &classes, false, Some(probabilities));
+    }
+    let numeric = Scoring {
+        metrics: numeric,
+        host: Vec::new(),
+        scales: scoring.scales.clone(),
+    };
+    let mut report = score_sample_block(predictions, targets, &numeric, false, None)?;
+    if !(classes.metrics.is_empty() && classes.host.is_empty()) {
+        let decisions =
+            score_sample_block(&label_block, targets, &classes, false, Some(probabilities))?;
+        report.metrics.extend(decisions.metrics);
+        report.undefined_metrics.extend(decisions.undefined_metrics);
     }
     Ok(report)
 }
 
-/// Add the requested scores that read the distribution of each row with a known class.
-fn add_probability_scores(
-    report: &mut RegressionMetricReport,
-    probabilities: &ClassificationProbabilityBlock,
-    targets: &RegressionTargetBlock,
-    metrics: &[RegressionMetricKind],
-) {
-    let asked = metrics.iter().filter(|metric| metric.needs_probabilities());
-    let asked = asked.collect::<Vec<_>>();
-    if asked.is_empty() || report.target_width != 1 {
-        return;
-    }
-    let rows = targets.unit_ids.iter().enumerate();
-    let known = rows.filter(|(row, _)| {
-        let masks = targets.validity_masks.as_ref();
-        masks.is_none_or(|masks| masks[*row][0])
-    });
-    let truth = known.map(|(row, unit)| (unit, targets.values[row][0]));
-    let truth = truth.collect::<BTreeMap<_, _>>();
-    let rows = probabilities.sample_ids.iter().zip(&probabilities.values);
-    let rows = rows.filter_map(|(sample, row)| {
-        let class = truth.get(&PredictionUnitId::Sample(sample.clone()))?;
-        Some((row, *class))
-    });
-    let rows = rows.collect::<Vec<_>>();
-    for metric in asked {
-        if let Some(score) = probability_score(metric.name(), &probabilities.class_labels, &rows) {
-            report.metrics.insert(metric.name().into(), score);
-        }
-    }
-}
-
-/// The report of an average over folds, with the metrics that read its class probabilities.
+/// The report of an average over folds.
 pub(crate) fn score_average_block(
     average: &OofAverageBlock,
-    metrics: &[RegressionMetricKind],
+    scoring: &Scoring,
     binary_targets: bool,
 ) -> Result<RegressionMetricReport> {
-    let (predictions, targets) = (&average.predictions, &average.y_true);
-    let mut report = score_aggregate_block(
-        predictions,
-        targets,
-        metrics,
+    score_aggregate_block(
+        &average.predictions,
+        &average.y_true,
+        scoring,
         binary_targets,
         average.classification_probabilities.as_ref(),
-    )?;
-    if let Some(probabilities) = &average.classification_probabilities {
-        add_probability_scores(&mut report, probabilities, targets, metrics);
-    }
-    Ok(report)
+    )
 }
 
 pub fn score_regression_aggregated_block(
@@ -853,37 +883,62 @@ pub fn score_regression_aggregated_block(
     targets: &RegressionTargetBlock,
     metrics: &[RegressionMetricKind],
 ) -> Result<RegressionMetricReport> {
-    score_aggregate_block(predictions, targets, metrics, false, None)
+    score_aggregate_block(predictions, targets, &metrics.into(), false, None)
 }
 
 pub(crate) fn score_aggregate_block(
     predictions: &AggregatedPredictionBlock,
     targets: &RegressionTargetBlock,
-    metrics: &[RegressionMetricKind],
+    scoring: &Scoring,
     binary_targets: bool,
     probabilities: Option<&ClassificationProbabilityBlock>,
 ) -> Result<RegressionMetricReport> {
-    let width = predictions.validate_shape()?;
-    score_regression_rows(
-        PredictionRows {
-            classes: probabilities.map_or(&[], |p| p.class_labels.as_slice()),
-            level: predictions.level,
-            unit_ids: &predictions.unit_ids,
-            values: &predictions.values,
-            target_names: &predictions.target_names,
-            width,
-            origin: PredictionReportOrigin {
-                prediction_id: predictions.prediction_id.clone(),
-                producer_node: predictions.producer_node.clone(),
-                producer_port: predictions.producer_port.clone(),
-                partition: predictions.partition.clone(),
-                fold_id: predictions.fold_id.clone(),
-            },
+    if predictions.level != PredictionLevel::Sample {
+        targets.require_complete_targets("group/target/observation scoring")?;
+    }
+    let rows = aggregate_rows(predictions, probabilities)?;
+    score_rows(rows, targets, scoring, binary_targets)
+}
+
+/// The report of independent units. A unit can have no measured value of a target.
+pub(crate) fn score_independent_unit_block(
+    predictions: &AggregatedPredictionBlock,
+    targets: &RegressionTargetBlock,
+    scoring: &Scoring,
+    key: &crate::policy::AggregationGroupingKey,
+) -> Result<RegressionMetricReport> {
+    key.validate()?;
+    if predictions.level != PredictionLevel::Group || targets.level != PredictionLevel::Group {
+        return Err(DagMlError::OofValidation(
+            "independent-unit score requires Group rows".into(),
+        ));
+    }
+    let rows = aggregate_rows(predictions, None)?;
+    let mut report = score_rows(rows, targets, scoring, false)?;
+    report.grouping_key = Some(key.clone());
+    report.validate()?;
+    Ok(report)
+}
+
+fn aggregate_rows<'a>(
+    predictions: &'a AggregatedPredictionBlock,
+    probabilities: Option<&'a ClassificationProbabilityBlock>,
+) -> Result<PredictionRows<'a>> {
+    Ok(PredictionRows {
+        probabilities,
+        level: predictions.level,
+        unit_ids: &predictions.unit_ids,
+        values: &predictions.values,
+        target_names: &predictions.target_names,
+        width: predictions.validate_shape()?,
+        origin: PredictionReportOrigin {
+            prediction_id: predictions.prediction_id.clone(),
+            producer_node: predictions.producer_node.clone(),
+            producer_port: predictions.producer_port.clone(),
+            partition: predictions.partition.clone(),
+            fold_id: predictions.fold_id.clone(),
         },
-        targets,
-        metrics,
-        binary_targets,
-    )
+    })
 }
 
 /// Current on-disk schema version for newly written [`ScoreSet`] documents.
@@ -982,11 +1037,7 @@ impl ScoreSet {
         for report in &self.reports {
             report.validate()?;
             if let Some(metric) = &self.selection_metric {
-                if let Some(reason) = report.undefined_metrics.get(metric) {
-                    return Err(DagMlError::OofValidation(format!(
-                        "selection metric `{metric}` is undefined: {reason}"
-                    )));
-                }
+                // A fold can have no such score when all the rows together have one.
                 if report.metric_profile.as_deref() == Some(POPULATION_RMSE_RATIOS_PROFILE)
                     && metric != "rmse"
                 {
@@ -1019,77 +1070,13 @@ impl ScoreSet {
     }
 }
 
-/// Fewest rows of a validation fold for which R2 is defined.
-const MIN_R2_FOLD_ROWS: usize = 2;
-
-fn is_r2(metric: &str) -> bool {
-    describe_score_metric(metric)
-        .is_some_and(|known| known.canonical_name == RegressionMetricKind::R2.name())
-}
-
-fn r2_is_withheld(metrics: &BTreeMap<String, f64>) -> bool {
-    let reports = |metric: RegressionMetricKind| metrics.contains_key(metric.name());
-    !reports(RegressionMetricKind::R2)
-        && reports(RegressionMetricKind::Mse)
-        && reports(RegressionMetricKind::Rmse)
-        && reports(RegressionMetricKind::Mae)
-}
-
-fn undefined_fold_r2(fold: Option<&str>, rows: usize) -> DagMlError {
-    let fold = fold.map_or_else(String::new, |fold| format!(" `{fold}`"));
-    let reason = match rows {
-        1 => "which has 1 row: R2 needs at least two".to_string(),
-        rows if rows < MIN_R2_FOLD_ROWS => format!("which has {rows} rows: R2 needs at least two"),
-        rows => format!(
-            "which has {rows} rows but a single true value of a target: R2 needs at least two different ones"
-        ),
-    };
-    DagMlError::OofValidation(format!(
-        "metric `r2` is undefined in validation fold{fold}, {reason}; use `rmse`, or select by the pooled out-of-fold score of several folds"
-    ))
-}
-
-/// Refuse a search that would compare the R2 of single folds when a fold is too small for one.
-pub(crate) fn refuse_undefined_r2_folds(
-    metric: RegressionMetricKind,
-    folds: &FoldSet,
-) -> Result<()> {
-    let small = folds
-        .folds
-        .iter()
-        .find(|fold| fold.validation_sample_ids.len() < MIN_R2_FOLD_ROWS);
-    match small {
-        Some(fold) if metric == RegressionMetricKind::R2 => Err(undefined_fold_r2(
-            Some(fold.fold_id.as_str()),
-            fold.validation_sample_ids.len(),
-        )),
-        _ => Ok(()),
-    }
-}
-
-/// Refuse to rank a candidate by an R2 that is undefined in its report.
-pub(crate) fn refuse_undefined_candidate_r2(
-    metric: &str,
-    candidate: &CandidateScore,
-) -> Result<()> {
-    let text = |key: &str| {
-        candidate
-            .metadata
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-    };
-    let rows = candidate
-        .metadata
-        .get("row_count")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|rows| usize::try_from(rows).ok());
-    let withheld = text("partition") == Some("validation") && r2_is_withheld(&candidate.metrics);
-    match rows {
-        Some(rows) if is_r2(metric) && (rows < MIN_R2_FOLD_ROWS || withheld) => {
-            Err(undefined_fold_r2(text("fold_id"), rows))
-        }
-        _ => Ok(()),
-    }
+/// What a choice says when the score that it reads does not exist.
+pub(crate) fn no_choice(metric: &str, place: &str, reason: Option<&str>) -> String {
+    let reason = reason.unwrap_or("no score was computed");
+    format!(
+        "`{metric}` is undefined{place}: {reason}. It cannot choose a model; name another metric, \
+         for example selection={{\"metric\": \"rmse\"}}"
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -1103,7 +1090,7 @@ struct PredictionReportOrigin {
 
 #[derive(Clone, Debug)]
 struct PredictionRows<'a> {
-    classes: &'a [f64],
+    probabilities: Option<&'a ClassificationProbabilityBlock>,
     level: PredictionLevel,
     unit_ids: &'a [PredictionUnitId],
     values: &'a Matrix,
@@ -1118,13 +1105,79 @@ fn column_of(values: Vec<f64>) -> Matrix {
     Matrix::new(values, rows).expect("one value for each row")
 }
 
-fn score_regression_rows(
+/// Measured cells, and which of them have a value.
+type MeasuredCells<'a> = (Cow<'a, [f64]>, Option<Vec<bool>>);
+
+/// The measured cells in the order of the predictions.
+fn measured_cells<'a>(
+    unit_ids: &[PredictionUnitId],
+    targets: &'a RegressionTargetBlock,
+) -> Result<MeasuredCells<'a>> {
+    let masks = targets.validity_masks.as_ref();
+    let masks = masks.filter(|_| targets.has_missing_values());
+    if unit_ids == targets.unit_ids {
+        let mask = masks.map(|masks| masks.concat());
+        return Ok((Cow::Borrowed(targets.values.values()), mask));
+    }
+    let places = targets.unit_ids.iter().enumerate();
+    let places = places
+        .map(|(row, unit)| (unit, row))
+        .collect::<BTreeMap<_, _>>();
+    let rows = unit_ids.iter().map(|unit| {
+        places.get(unit).copied().ok_or_else(|| {
+            DagMlError::OofValidation(format!(
+                "prediction unit `{unit}` is missing from target block"
+            ))
+        })
+    });
+    let rows = rows.collect::<Result<Vec<usize>>>()?;
+    if rows.len() != places.len() {
+        return Err(DagMlError::OofValidation(
+            "target block contains units not present in predictions".to_string(),
+        ));
+    }
+    let truth = rows.iter().flat_map(|row| targets.values[*row].iter());
+    let mask = masks.map(|masks| {
+        let cells = rows.iter().flat_map(|row| masks[*row].iter());
+        cells.copied().collect::<Vec<_>>()
+    });
+    Ok((Cow::Owned(truth.copied().collect()), mask))
+}
+
+/// The class probabilities in the order of the predictions. Empty when a row has none.
+fn probability_cells<'a>(
+    unit_ids: &[PredictionUnitId],
+    probabilities: &'a ClassificationProbabilityBlock,
+) -> Cow<'a, [f64]> {
+    let samples = &probabilities.sample_ids;
+    let own = unit_ids.iter().map(|unit| match unit {
+        PredictionUnitId::Sample(sample) => Some(sample),
+        _ => None,
+    });
+    let own = own.collect::<Vec<_>>();
+    let values = &probabilities.values;
+    if own.len() == samples.len() && own.iter().zip(samples).all(|(one, id)| *one == Some(id)) {
+        return Cow::Borrowed(values.values());
+    }
+    let places = samples.iter().enumerate();
+    let places = places.map(|(row, sample)| (sample, row));
+    let places = places.collect::<BTreeMap<_, _>>();
+    let rows = own.iter().map(|sample| places.get((*sample)?).copied());
+    let rows = rows.collect::<Option<Vec<usize>>>().unwrap_or_default();
+    let cells = rows.iter().flat_map(|row| values[*row].iter().copied());
+    Cow::Owned(cells.collect())
+}
+
+/// Score aligned rows. The score of each target reads its measured rows, and the one of the whole
+/// report is their mean.
+fn score_rows(
     predictions: PredictionRows<'_>,
     targets: &RegressionTargetBlock,
-    metrics: &[RegressionMetricKind],
+    scoring: &Scoring,
     binary_targets: bool,
 ) -> Result<RegressionMetricReport> {
-    if metrics.is_empty() {
+    let metrics = &scoring.metrics;
+    if metrics.is_empty() && scoring.host.is_empty() {
         return Err(DagMlError::OofValidation(
             "no regression metrics requested".to_string(),
         ));
@@ -1161,95 +1214,94 @@ fn score_regression_rows(
         ));
     }
 
-    let target_by_unit = targets
-        .unit_ids
-        .iter()
-        .zip(&targets.values)
-        .collect::<BTreeMap<_, _>>();
-    let mut aligned_predictions = Vec::with_capacity(predictions.unit_ids.len());
-    let mut aligned_targets = Vec::with_capacity(predictions.unit_ids.len());
-    for (unit_id, prediction_row) in predictions.unit_ids.iter().zip(predictions.values.iter()) {
-        let target_row = target_by_unit.get(unit_id).ok_or_else(|| {
-            DagMlError::OofValidation(format!(
-                "prediction unit `{unit_id}` is missing from target block"
-            ))
-        })?;
-        aligned_predictions.push(prediction_row);
-        aligned_targets.push(*target_row);
-    }
-    if aligned_predictions.len() != target_by_unit.len() {
-        return Err(DagMlError::OofValidation(
-            "target block contains units not present in predictions".to_string(),
-        ));
-    }
-
+    let (truth, mask) = measured_cells(predictions.unit_ids, targets)?;
     let target_names = if !predictions.target_names.is_empty() {
         predictions.target_names.to_vec()
     } else {
         targets.target_names.clone()
     };
     if binary_targets
-        && (metrics.iter().any(|metric| {
-            !matches!(
-                metric,
-                RegressionMetricKind::BalancedAccuracy
-                    | RegressionMetricKind::Accuracy
-                    | RegressionMetricKind::F1
-            )
-        }) || predictions.level != PredictionLevel::Sample
+        && (!scoring.host.is_empty()
+            || metrics.iter().any(|metric| {
+                !matches!(
+                    metric,
+                    RegressionMetricKind::BalancedAccuracy
+                        | RegressionMetricKind::Accuracy
+                        | RegressionMetricKind::F1
+                )
+            })
+            || predictions.level != PredictionLevel::Sample
             || predictions.width < 2
             || predictions.target_names.len() != predictions.width
             || predictions.target_names != targets.target_names
             || targets.validity_masks.is_some()
-            || aligned_predictions
+            || predictions
+                .values
+                .values()
                 .iter()
-                .chain(&aligned_targets)
-                .any(|row| row.iter().any(|&v| v != 0.0 && v != 1.0)))
+                .chain(truth.iter())
+                .any(|&v| v != 0.0 && v != 1.0))
     {
         return Err(DagMlError::OofValidation(
             "binary target classification requires aligned named targets and observed hard decisions in {0, 1}".into(),
         ));
     }
-    if targets.has_missing_values() {
-        return score_masked_regression_rows(predictions, targets, metrics, target_names);
-    }
-    let metric_suffixes = target_metric_names(predictions.width, &target_names);
-    // The blocks are checked and aligned. All built-in point metrics score each
-    // target on these rows and take the mean. Probability scores come separately.
-    let mut values = BTreeMap::new();
-    let mut point_metrics = metrics
-        .iter()
-        .filter(|metric| !metric.needs_probabilities())
-        .peekable();
-    if point_metrics.peek().is_some() {
-        validate_metric_scope(
-            predictions.origin.producer_port.as_deref(),
-            predictions.origin.prediction_id.as_deref(),
-        )?;
-    }
-    let mut tables = ScoreTables::default();
-    for &metric in point_metrics {
-        let components = compute_metric_per_target(
-            metric,
-            predictions.width,
-            &aligned_predictions,
-            &aligned_targets,
-            predictions.classes,
-            &mut tables,
-        );
-        if !metric.is_always_scored() && components.iter().any(|value| !value.is_finite()) {
-            continue;
+    validate_metric_scope(
+        predictions.origin.producer_port.as_deref(),
+        predictions.origin.prediction_id.as_deref(),
+    )?;
+    let width = predictions.width;
+    let asks_probabilities = metrics.iter().any(|metric| metric.needs_probabilities());
+    let probabilities = predictions.probabilities;
+    let cells = probabilities
+        .filter(|_| asks_probabilities)
+        .map(|probabilities| probability_cells(predictions.unit_ids, probabilities));
+    let scales = scoring.scales.as_deref();
+    let scorer = Scorer::new(ScoredRows {
+        truth: &truth,
+        mask: mask.as_deref(),
+        predicted: predictions.values.values(),
+        width,
+        class_labels: probabilities.map(|block| block.class_labels.as_slice()),
+        probabilities: cells.as_deref().unwrap_or_default(),
+        // Another output of the same run can have other targets.
+        scales: scales.filter(|scales| scales.len() == width),
+    });
+    let suffixes = target_metric_names(width, &target_names);
+    let mut defined = BTreeMap::new();
+    let mut undefined_metrics = BTreeMap::new();
+    let mut keep = |name: String, score: std::result::Result<f64, Undefined>| match score {
+        Ok(score) => {
+            defined.insert(name, score);
         }
-        let aggregate = metric_mean(components.iter().copied())?;
-        values.insert(metric.name().to_string(), aggregate);
-        for (component, suffix) in components.into_iter().zip(&metric_suffixes) {
-            values.insert(format!("{}:{suffix}", metric.name()), component);
+        Err(Undefined(reason)) => {
+            undefined_metrics.insert(name, reason);
         }
+    };
+    for metric in metrics {
+        let scores = scorer.each_target(*metric);
+        keep(metric.name().into(), mean_of_targets(&scores));
+        if !metric.needs_probabilities() {
+            for (score, suffix) in scores.into_iter().zip(&suffixes) {
+                keep(format!("{}:{suffix}", metric.name()), score);
+            }
+        }
+    }
+    for metric in &scoring.host {
+        let together = scorer.score_by(metric.as_ref(), None);
+        for (target, suffix) in suffixes.iter().enumerate() {
+            let score = match width {
+                1 => together.clone(),
+                _ => scorer.score_by(metric.as_ref(), Some(target)),
+            };
+            keep(format!("{}:{suffix}", metric.name()), score);
+        }
+        keep(metric.name().into(), together);
     }
 
     let report = RegressionMetricReport {
         metric_profile: binary_targets.then(|| BINARY_TARGETS_PROFILE.to_owned()),
-        undefined_metrics: BTreeMap::new(),
+        undefined_metrics,
         target_domain: None,
         grouping_key: None,
         prediction_id: predictions.origin.prediction_id,
@@ -1261,353 +1313,12 @@ fn score_regression_rows(
         fold_id: predictions.origin.fold_id,
         level: predictions.level,
         row_count: predictions.unit_ids.len(),
-        target_width: predictions.width,
+        target_width: width,
         target_names,
-        metrics: values,
+        metrics: defined,
     };
     report.validate()?;
     Ok(report)
-}
-
-/// Slice observed cells in the coordinator, then score them with the same metrics.
-/// Each output is evaluated independently and the public scalar is their unweighted mean. An
-/// output that no external test row observes has no part in it.
-fn score_masked_regression_rows(
-    predictions: PredictionRows<'_>,
-    targets: &RegressionTargetBlock,
-    metrics: &[RegressionMetricKind],
-    target_names: Vec<String>,
-) -> Result<RegressionMetricReport> {
-    score_masked_regression_rows_with_grouping(predictions, targets, metrics, target_names, false)
-}
-
-pub(crate) fn score_independent_unit_block(
-    predictions: &AggregatedPredictionBlock,
-    targets: &RegressionTargetBlock,
-    metrics: &[RegressionMetricKind],
-    key: &crate::policy::AggregationGroupingKey,
-) -> Result<RegressionMetricReport> {
-    key.validate()?;
-    if predictions.level != PredictionLevel::Group || targets.level != PredictionLevel::Group {
-        return Err(DagMlError::OofValidation(
-            "independent-unit score requires Group rows".into(),
-        ));
-    }
-    let mut report = if targets.validity_masks.is_some() {
-        predictions.validate_shape()?;
-        targets.validate_shape()?;
-        if predictions.unit_ids.iter().collect::<BTreeSet<_>>()
-            != targets.unit_ids.iter().collect::<BTreeSet<_>>()
-            || predictions.values[0].len() != targets.values[0].len()
-        {
-            return Err(DagMlError::OofValidation(
-                "independent-unit score identity/width mismatch".into(),
-            ));
-        }
-        score_masked_regression_rows_with_grouping(
-            PredictionRows {
-                classes: &[],
-                level: predictions.level,
-                unit_ids: &predictions.unit_ids,
-                values: &predictions.values,
-                target_names: &predictions.target_names,
-                width: predictions.values[0].len(),
-                origin: PredictionReportOrigin {
-                    prediction_id: predictions.prediction_id.clone(),
-                    producer_node: predictions.producer_node.clone(),
-                    producer_port: predictions.producer_port.clone(),
-                    partition: predictions.partition.clone(),
-                    fold_id: predictions.fold_id.clone(),
-                },
-            },
-            targets,
-            metrics,
-            predictions.target_names.clone(),
-            true,
-        )?
-    } else {
-        score_regression_aggregated_block(predictions, targets, metrics)?
-    };
-    report.grouping_key = Some(key.clone());
-    report.validate()?;
-    Ok(report)
-}
-
-fn score_masked_regression_rows_with_grouping(
-    predictions: PredictionRows<'_>,
-    targets: &RegressionTargetBlock,
-    metrics: &[RegressionMetricKind],
-    target_names: Vec<String>,
-    independent_group: bool,
-) -> Result<RegressionMetricReport> {
-    if predictions.level != PredictionLevel::Sample && !independent_group {
-        targets.require_complete_targets("group/target/observation scoring")?;
-    }
-    let masks = targets
-        .validity_masks
-        .as_ref()
-        .expect("missing values have a mask");
-    let target_rows = targets
-        .unit_ids
-        .iter()
-        .enumerate()
-        .map(|(index, unit)| (unit, index))
-        .collect::<BTreeMap<_, _>>();
-    let suffixes = target_metric_names(predictions.width, &target_names);
-    let observed = |column: &usize| masks.iter().any(|row| row[*column]);
-    let scored = (0..predictions.width).filter(observed).count();
-    // A target without a value in the external test rows has no score there. The others do.
-    let hidden = predictions.origin.partition == PredictionPartition::Test && scored > 0;
-    let mut values = BTreeMap::new();
-    let mut undefined = BTreeSet::new();
-    for (column, suffix) in suffixes.iter().enumerate() {
-        if hidden && !observed(&column) {
-            continue;
-        }
-        let mut unit_ids = Vec::new();
-        let mut observed_predictions = Vec::new();
-        let mut observed_targets = Vec::new();
-        for (unit, prediction) in predictions.unit_ids.iter().zip(predictions.values) {
-            let row = target_rows[unit];
-            if masks[row][column] {
-                unit_ids.push(unit.clone());
-                observed_predictions.push(prediction[column]);
-                observed_targets.push(targets.values[row][column]);
-            }
-        }
-        if unit_ids.is_empty() {
-            return Err(DagMlError::OofValidation(format!(
-                "masked regression target `{suffix}` has no observed values in scored partition {:?} fold {:?}",
-                predictions.origin.partition, predictions.origin.fold_id
-            )));
-        }
-        let observed = RegressionTargetBlock {
-            level: predictions.level,
-            unit_ids: unit_ids.clone(),
-            values: column_of(observed_targets),
-            validity_masks: None,
-            target_names: Vec::new(),
-        };
-        let observed_predictions = column_of(observed_predictions);
-        let report = score_regression_rows(
-            PredictionRows {
-                classes: predictions.classes,
-                level: predictions.level,
-                unit_ids: &unit_ids,
-                values: &observed_predictions,
-                target_names: &[],
-                width: 1,
-                origin: predictions.origin.clone(),
-            },
-            &observed,
-            metrics,
-            false,
-        )?;
-        for metric in metrics {
-            let Some(value) = report.metrics.get(metric.name()).copied() else {
-                undefined.insert(metric.name());
-                continue;
-            };
-            values.insert(format!("{}:{suffix}", metric.name()), value);
-            *values.entry(metric.name().to_string()).or_insert(0.0) += value / scored as f64;
-        }
-    }
-    values.retain(|name, _| !undefined.contains(name.as_str()));
-    let report = RegressionMetricReport {
-        metric_profile: None,
-        undefined_metrics: BTreeMap::new(),
-        target_domain: None,
-        grouping_key: None,
-        prediction_id: predictions.origin.prediction_id,
-        producer_node: predictions.origin.producer_node,
-        producer_port: predictions.origin.producer_port,
-        variant_id: None,
-        variant_label: None,
-        partition: predictions.origin.partition,
-        fold_id: predictions.origin.fold_id,
-        level: predictions.level,
-        row_count: predictions.unit_ids.len(),
-        target_width: predictions.width,
-        target_names,
-        metrics: values,
-    };
-    report.validate()?;
-    Ok(report)
-}
-
-fn validate_sample_prediction_block(block: &PredictionBlock) -> Result<usize> {
-    block.validate_content()
-}
-
-/// The tables of scores that several metrics of the same rows read, by kind and target.
-#[derive(Default)]
-pub(crate) struct ScoreTables(BTreeMap<(bool, usize), scores::Scores>);
-
-pub(crate) fn compute_metric_per_target(
-    metric: RegressionMetricKind,
-    width: usize,
-    predictions: &[&[f64]],
-    targets: &[&[f64]],
-    classes: &[f64],
-    tables: &mut ScoreTables,
-) -> Vec<f64> {
-    (0..width)
-        .map(|target_idx| match metric {
-            RegressionMetricKind::Mse => {
-                predictions
-                    .iter()
-                    .zip(targets.iter())
-                    .map(|(prediction, target)| {
-                        let error = prediction[target_idx] - target[target_idx];
-                        error * error
-                    })
-                    .sum::<f64>()
-                    / predictions.len() as f64
-            }
-            RegressionMetricKind::Rmse => (predictions
-                .iter()
-                .zip(targets.iter())
-                .map(|(prediction, target)| {
-                    let error = prediction[target_idx] - target[target_idx];
-                    error * error
-                })
-                .sum::<f64>()
-                / predictions.len() as f64)
-                .sqrt(),
-            RegressionMetricKind::Mae => {
-                predictions
-                    .iter()
-                    .zip(targets.iter())
-                    .map(|(prediction, target)| (prediction[target_idx] - target[target_idx]).abs())
-                    .sum::<f64>()
-                    / predictions.len() as f64
-            }
-            RegressionMetricKind::R2 => r2_for_target(target_idx, predictions, targets),
-            RegressionMetricKind::Accuracy
-            | RegressionMetricKind::BalancedAccuracy
-            | RegressionMetricKind::F1 => {
-                let pairs = predictions
-                    .iter()
-                    .zip(targets)
-                    .map(|(p, t)| (p[target_idx], t[target_idx]));
-                classification_metric(metric, pairs, predictions.len())
-            }
-            _ => {
-                let key = (metric.is_regression(), target_idx);
-                let scores = tables.0.entry(key).or_insert_with(|| {
-                    let column = |rows: &[&[f64]]| rows.iter().map(|row| row[target_idx]).collect();
-                    let (predicted, truth): (Vec<f64>, Vec<f64>) =
-                        (column(predictions), column(targets));
-                    match metric.is_regression() {
-                        true => scores::regression_scores(&truth, &predicted),
-                        false => scores::class_scores(&truth, &predicted, classes),
-                    }
-                });
-                scores.get(metric.name()).copied().unwrap_or(f64::NAN)
-            }
-        })
-        .collect()
-}
-
-fn classification_metric(
-    metric: RegressionMetricKind,
-    pairs: impl Iterator<Item = (f64, f64)>,
-    count: usize,
-) -> f64 {
-    match metric {
-        RegressionMetricKind::Accuracy => {
-            pairs.filter(|(p, t)| p.round() == t.round()).count() as f64 / count as f64
-        }
-        RegressionMetricKind::BalancedAccuracy => balanced_accuracy(pairs),
-        RegressionMetricKind::F1 => weighted_f1(pairs, count),
-        _ => unreachable!("only classification metrics have a class reduction"),
-    }
-}
-
-fn weighted_f1(pairs: impl Iterator<Item = (f64, f64)>, count: usize) -> f64 {
-    let mut counts: BTreeMap<i64, (usize, usize, usize)> = BTreeMap::new();
-    for (prediction, target) in pairs {
-        let actual = target.round() as i64;
-        let predicted = prediction.round() as i64;
-        counts.entry(actual).or_default().2 += 1;
-        if actual == predicted {
-            counts.entry(actual).or_default().0 += 1;
-        } else {
-            counts.entry(predicted).or_default().1 += 1;
-        }
-    }
-    let total = count as f64;
-    counts
-        .values()
-        .map(|(true_positive, false_positive, support)| {
-            let false_negative = support - true_positive;
-            let denominator = 2 * true_positive + false_positive + false_negative;
-            if denominator == 0 {
-                0.0
-            } else {
-                (2 * true_positive) as f64 / denominator as f64 * (*support as f64 / total)
-            }
-        })
-        .sum()
-}
-
-/// Macro-average of recalls for the classes present in the truth.
-fn balanced_accuracy(pairs: impl Iterator<Item = (f64, f64)>) -> f64 {
-    let mut per_class: BTreeMap<i64, (usize, usize)> = BTreeMap::new();
-    for (prediction, true_value) in pairs {
-        let class = true_value.round() as i64;
-        let entry = per_class.entry(class).or_insert((0, 0));
-        entry.1 += 1;
-        if prediction.round() == true_value.round() {
-            entry.0 += 1;
-        }
-    }
-    if per_class.is_empty() {
-        return 0.0;
-    }
-    let recall_sum: f64 = per_class
-        .values()
-        .map(|(correct, count)| *correct as f64 / *count as f64)
-        .sum();
-    recall_sum / per_class.len() as f64
-}
-
-fn r2_for_target(target_idx: usize, predictions: &[&[f64]], targets: &[&[f64]]) -> f64 {
-    let truth = targets
-        .iter()
-        .map(|row| row[target_idx])
-        .collect::<Vec<_>>();
-    let errors = predictions
-        .iter()
-        .zip(&truth)
-        .map(|(prediction, target)| prediction[target_idx] - target)
-        .collect::<Vec<_>>();
-    let ss_tot = total_sum_of_squares(&truth);
-    if ss_tot == 0.0 {
-        // Without variance, the value only tells whether the predictions are exact.
-        return if errors.iter().all(|error| *error == 0.0) {
-            1.0
-        } else {
-            0.0
-        };
-    }
-    1.0 - errors.iter().map(|error| error * error).sum::<f64>() / ss_tot
-}
-
-/// The denominator of R2: the sum of squares of a truth around its mean. It is exactly zero
-/// for a constant truth, whose rounded mean can differ from it, as with 0.1.
-fn total_sum_of_squares(truth: &[f64]) -> f64 {
-    if truth.iter().all(|value| *value == truth[0]) {
-        return 0.0;
-    }
-    let mean = truth.iter().sum::<f64>() / truth.len() as f64;
-    truth
-        .iter()
-        .map(|value| {
-            let centered = value - mean;
-            centered * centered
-        })
-        .sum::<f64>()
 }
 
 fn target_metric_names(width: usize, target_names: &[String]) -> Vec<String> {
@@ -1915,7 +1626,8 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
         }
         // Projected stacking features retain their scalar averages. Class decisions are reduced
         // to one class per sample.
-        let (metrics, kind) = scoring.for_output(producer, producer_port);
+        let (asked, kind) = scoring.for_output(producer, producer_port);
+        let metrics = &asked.metrics;
         let classification = kind.map_or_else(
             || {
                 classification_producers.contains(producer)
@@ -1942,9 +1654,9 @@ pub(crate) fn cross_fold_validation_reports_min_folds(
             (reduce_predictions_across_folds(blocks, None, "avg")?, None)
         };
         reports.push(if let Some(probabilities) = probability_average.as_ref() {
-            score_prediction_with_class_probabilities(&average, probabilities, &targets, &metrics)?
+            score_with_class_probabilities(&average, probabilities, &targets, &asked)?
         } else {
-            score_sample_block(&average, &targets, &metrics, binary_targets, None)?
+            score_sample_block(&average, &targets, &asked, binary_targets, None)?
         });
         oof_averages.push(oof_average_block(&average, &targets, probability_average));
     }
@@ -2032,7 +1744,7 @@ pub fn cross_fold_test_reports(
         probability_blocks,
         target_records,
         validation_reports,
-        selection_metric,
+        &selection_metric.into(),
         crate::runtime::ScoreMetrics::Requested(metrics),
         &|_| false,
     )
@@ -2056,7 +1768,7 @@ pub fn cross_fold_train_reports(
         probability_blocks,
         target_records,
         validation_reports,
-        selection_metric,
+        &selection_metric.into(),
         crate::runtime::ScoreMetrics::Requested(metrics),
         &|_| false,
     )
@@ -2071,13 +1783,15 @@ pub(crate) fn cross_fold_ensemble_reports(
     probability_blocks: &[ClassificationProbabilityBlock],
     target_records: &[RegressionTargetRecord],
     validation_reports: &[RegressionMetricReport],
-    selection_metric: RegressionMetricKind,
+    selection_metric: &Criterion,
     scoring: crate::runtime::ScoreMetrics<'_>,
     partial: &dyn Fn(&NodeId) -> bool,
 ) -> Result<CrossFoldValidation> {
     let test = partition == PredictionPartition::Test;
     let scope = if test { "test" } else { "train" };
-    let default_classification = !selection_metric.is_regression();
+    // A metric of the host has no family of its own.
+    let native = selection_metric.native();
+    let default_classification = native.map(|metric| !metric.is_regression());
     let mut by_producer: BTreeMap<(NodeId, Option<String>), Vec<PredictionBlock>> = BTreeMap::new();
     for block in prediction_blocks
         .iter()
@@ -2121,15 +1835,15 @@ pub(crate) fn cross_fold_ensemble_reports(
         if targets.unit_ids.is_empty() {
             continue;
         }
-        let (metrics, kind) = scoring.for_output(&producer, &port);
+        let (asked, kind) = scoring.for_output(&producer, &port);
         let binary_targets = scoring.binary_targets(&producer);
-        let classification = kind.map_or(default_classification, |kind| {
+        let classification = kind.map_or(default_classification == Some(true), |kind| {
             kind == crate::training::PredictionKind::ClassLabel
         });
         let mut scores = Vec::with_capacity(blocks.len());
         // A metric for another output family cannot weight this ensemble.
         // Leave the unweighted estimate available as for a sparse fold.
-        if classification == default_classification {
+        if default_classification.is_none_or(|family| family == classification) {
             for block in &blocks {
                 let report = validation_reports.iter().find(|report| {
                     report.producer_node == producer
@@ -2142,29 +1856,24 @@ pub(crate) fn cross_fold_ensemble_reports(
                     continue;
                 };
                 // With a fold whose score is undefined, the folds count equally in this ensemble.
-                let absent = !report.metrics.contains_key(selection_metric.name());
-                if absent && !selection_metric.is_always_scored()
-                    || selection_metric == RegressionMetricKind::R2 && report.fold_r2_is_undefined()
-                {
-                    scores.push(None);
-                    continue;
-                }
-                let score = report.metrics.get(selection_metric.name()).ok_or_else(|| {
-                    DagMlError::OofValidation(format!(
-                        "producer `{producer}` {scope} fold {:?} has no validation score for `{}`",
-                        block.fold_id,
-                        selection_metric.name()
-                    ))
-                })?;
-                scores.push(Some(*score));
+                let name = selection_metric.name();
+                scores.push(match report.undefined_metrics.contains_key(name) {
+                    true => None,
+                    false => Some(report.score(name)?),
+                });
             }
         }
         let weights = (scores.len() == blocks.len()).then(|| {
-            scores.into_iter().collect::<Option<Vec<_>>>().map_or_else(
-                || vec![1.0; blocks.len()],
-                |scores| validation_score_weights(&scores, selection_metric.objective()),
+            let scores = scores.into_iter().collect::<Option<Vec<_>>>();
+            scores.map_or_else(
+                || Ok(vec![1.0; blocks.len()]),
+                |scores| {
+                    let objective = selection_metric.objective()?;
+                    Ok::<_, DagMlError>(validation_score_weights(&scores, objective))
+                },
             )
         });
+        let weights = weights.transpose()?;
         for (label, weights) in [("avg", None), ("w_avg", weights.as_deref())] {
             if label == "w_avg" && weights.is_none() {
                 continue;
@@ -2203,7 +1912,7 @@ pub(crate) fn cross_fold_ensemble_reports(
             output.reports.push(score_sample_block(
                 &average,
                 &targets,
-                &metrics,
+                &asked,
                 binary_targets,
                 evidence.as_ref(),
             )?);
@@ -2569,24 +2278,21 @@ mod tests {
         SampleId::new(value).unwrap()
     }
 
-    fn metric_bits(
-        kind: RegressionMetricKind,
+    fn scored(
+        metric: RegressionMetricKind,
         predictions: &[[f64; 2]],
         targets: &[[f64; 2]],
-    ) -> Vec<u64> {
-        let predictions = predictions.iter().map(|row| &row[..]).collect::<Vec<_>>();
-        let targets = targets.iter().map(|row| &row[..]).collect::<Vec<_>>();
-        compute_metric_per_target(
-            kind,
-            2,
-            &predictions,
-            &targets,
-            &[],
-            &mut ScoreTables::default(),
-        )
-        .into_iter()
-        .map(f64::to_bits)
-        .collect()
+    ) -> [std::result::Result<f64, Undefined>; 2] {
+        let rows = ScoredRows {
+            truth: targets.as_flattened(),
+            mask: None,
+            predicted: predictions.as_flattened(),
+            width: 2,
+            class_labels: None,
+            probabilities: &[],
+            scales: None,
+        };
+        [0, 1].map(|target| rows.score(metric, Some(target)))
     }
 
     #[test]
@@ -2620,24 +2326,22 @@ mod tests {
     }
 
     #[test]
-    fn constant_targets_score_r2_by_exact_match_only() {
+    fn constant_targets_have_no_r2_even_when_the_predictions_are_exact() {
+        // The rounded mean of three values 0.1 is not 0.1.
         let targets = [[0.1, 7.0], [0.1, 7.0], [0.1, 7.0]];
-        assert_eq!(
-            metric_bits(RegressionMetricKind::R2, &targets, &targets),
-            vec![1.0f64.to_bits(), 1.0f64.to_bits()]
-        );
         let near = [[0.1, 7.0], [0.1 + 1e-12, 7.0], [0.1, 7.5]];
-        assert_eq!(
-            metric_bits(RegressionMetricKind::R2, &near, &targets),
-            vec![0.0f64.to_bits(), 0.0f64.to_bits()]
-        );
+        for predictions in [targets, near] {
+            for score in scored(RegressionMetricKind::R2, &predictions, &targets) {
+                assert_eq!(score, Err(Undefined(reason::CONSTANT_TRUTH.into())));
+            }
+        }
     }
 
     #[test]
-    fn non_constant_metric_values_are_bit_identical() {
+    fn the_values_of_defined_scores_do_not_change() {
         let targets = [[0.1, 3.0], [0.4, 1.0], [0.25, 2.0], [0.7, 1.0]];
         let predictions = [[0.12, 2.5], [0.35, 1.25], [0.3, 2.25], [0.66, 1.75]];
-        // Bit patterns recorded on main before the constant-target R² fix.
+        // Bit patterns of the first release with these metrics.
         for (kind, expected) in [
             (
                 RegressionMetricKind::Mse,
@@ -2668,11 +2372,13 @@ mod tests {
                 [4607182418800017408, 4604930618986332160],
             ),
         ] {
-            assert_eq!(
-                metric_bits(kind, &predictions, &targets),
-                expected,
-                "{kind:?}"
-            );
+            for (score, expected) in scored(kind, &predictions, &targets)
+                .into_iter()
+                .zip(expected)
+            {
+                let (score, expected) = (score.unwrap(), f64::from_bits(expected));
+                assert!((score - expected).abs() <= 1e-15, "{kind:?}: {score}");
+            }
         }
     }
 
@@ -2720,10 +2426,11 @@ mod tests {
                 report
                     .metrics
                     .keys()
+                    .chain(report.undefined_metrics.keys())
                     .filter(|name| !name.contains(':'))
                     .map(String::as_str)
-                    .collect::<Vec<_>>(),
-                [
+                    .collect::<BTreeSet<_>>(),
+                BTreeSet::from([
                     "accuracy",
                     "balanced_accuracy",
                     "f1",
@@ -2731,7 +2438,7 @@ mod tests {
                     "mse",
                     "r2",
                     "rmse"
-                ],
+                ]),
                 "explicit primitive APIs still accept all seven requested metrics"
             );
         }
@@ -2742,17 +2449,14 @@ mod tests {
         };
         let mut expected = reports.to_vec();
         for report in &mut expected {
-            report
-                .metrics
-                .retain(|name, _| allowed.contains(&name.split(':').next().unwrap()));
+            let kept = |name: &str| allowed.contains(&name.split(':').next().unwrap());
+            report.metrics.retain(|name, _| kept(name));
+            report.undefined_metrics.retain(|name, _| kept(name));
+            let names = report.metrics.keys().chain(report.undefined_metrics.keys());
+            let names = names.filter(|name| !name.contains(':')).map(String::as_str);
             assert_eq!(
-                report
-                    .metrics
-                    .keys()
-                    .filter(|name| !name.contains(':'))
-                    .map(String::as_str)
-                    .collect::<Vec<_>>(),
-                allowed
+                names.collect::<BTreeSet<_>>(),
+                allowed.iter().copied().collect()
             );
         }
         let mut actual = reports.to_vec();
@@ -2771,25 +2475,20 @@ mod tests {
 
     #[test]
     fn weighted_f1_matches_sklearn_multiclass_oracle() {
-        let predictions = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0].map(|value| [value]);
-        let targets = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0].map(|value| [value]);
-        let prediction_rows = predictions
-            .iter()
-            .map(|row| row.as_slice())
-            .collect::<Vec<_>>();
-        let target_rows = targets.iter().map(|row| row.as_slice()).collect::<Vec<_>>();
-        let scores = compute_metric_per_target(
-            RegressionMetricKind::F1,
-            1,
-            &prediction_rows,
-            &target_rows,
-            &[],
-            &mut ScoreTables::default(),
-        );
-        assert_close(scores[0], 61.0 / 90.0);
+        let rows = ScoredRows {
+            truth: &[0.0, 0.0, 0.0, 1.0, 1.0, 2.0],
+            mask: None,
+            predicted: &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0],
+            width: 1,
+            class_labels: None,
+            probabilities: &[],
+            scales: None,
+        };
+        let f1 = rows.score(RegressionMetricKind::F1, None).unwrap();
+        assert_close(f1, 61.0 / 90.0);
         assert_eq!(
             RegressionMetricKind::F1.objective(),
-            MetricObjective::Maximize
+            Some(MetricObjective::Maximize)
         );
         assert!(builtin_metric_reference(RegressionMetricKind::F1).is_ok());
     }
@@ -3015,7 +2714,7 @@ mod tests {
         rows: usize,
         masks: Option<Vec<Vec<bool>>>,
         truth: fn(usize) -> f64,
-    ) -> (RegressionMetricReport, RegressionTargetBlock) {
+    ) -> RegressionMetricReport {
         let units = (0..rows).map(|row| format!("s:{row}")).collect::<Vec<_>>();
         let names = vec!["a".to_string(), "b".to_string()];
         let block = PredictionBlock {
@@ -3035,64 +2734,58 @@ mod tests {
             values: (0..rows).map(|row| vec![row as f64, truth(row)]).collect(),
             target_names: names,
         };
-        let report =
-            score_regression_prediction_block(&block, &targets, crate::runtime::SCORE_METRICS)
-                .unwrap();
-        (report, targets)
+        score_regression_prediction_block(&block, &targets, crate::runtime::SCORE_METRICS).unwrap()
     }
 
     #[test]
-    fn the_r2_of_a_validation_fold_needs_two_true_values_of_each_target() {
+    fn the_r2_of_a_fold_needs_two_true_values_of_each_target() {
         let varying: fn(usize) -> f64 = |row| row as f64;
         let constant: fn(usize) -> f64 = |_| 0.1;
         let remaining = |rows, masks, truth: fn(usize) -> f64| {
-            let (mut report, targets) = fold_report(rows, masks, truth);
-            report.withhold_undefined_fold_r2(&targets);
-            report.validate().unwrap();
-            let names = report
-                .metrics
-                .keys()
-                .filter(|name| name.starts_with("r2"))
-                .cloned()
-                .collect::<Vec<_>>();
-            let error = report.refuse_undefined_fold_r2("r2");
-            report.refuse_undefined_fold_r2("rmse").unwrap();
+            let report = fold_report(rows, masks, truth);
+            report.score("rmse").unwrap();
             assert!(report.metrics.contains_key("rmse:b"));
-            (names, error.map_err(|error| error.to_string()))
+            let names = report.metrics.keys().filter(|name| name.starts_with("r2"));
+            let names = names.cloned().collect::<Vec<_>>();
+            (names, report.score("r2").map_err(|error| error.to_string()))
         };
         let (names, error) = remaining(1, None, varying);
         assert!(names.is_empty());
-        assert!(error.unwrap_err().contains(
-            "validation fold `fold:0`, which has 1 row: R2 needs at least two; use `rmse`"
-        ));
+        let error = error.unwrap_err();
+        assert!(
+            error.contains("`r2` is undefined in the fold `fold:0` (1 scored): target 1: all the")
+                && error.contains(r#"selection={"metric": "rmse"}"#),
+            "{error}"
+        );
+        // The second target is predicted by 1 for the true values 0 and 1: its R2 is -1.
         assert_eq!(
             remaining(2, None, varying),
-            (vec!["r2".into(), "r2:a".into(), "r2:b".into()], Ok(()))
+            (vec!["r2".into(), "r2:a".into(), "r2:b".into()], Ok(0.0))
         );
-        // One target with a constant truth leaves the mean of the targets undefined. The rounded
-        // mean of three values 0.1 is not 0.1.
+        // One target with a constant truth leaves the mean of the targets undefined.
         for (rows, masks, truth) in [
             (2, Some(vec![vec![true, true], vec![true, false]]), varying),
             (3, None, constant),
         ] {
             let (names, error) = remaining(rows, masks, truth);
             assert_eq!(names, ["r2:a"]);
-            let message = format!("has {rows} rows but a single true value of a target");
+            let message = format!("target 2: {}", reason::CONSTANT_TRUTH);
             assert!(error.unwrap_err().contains(&message));
         }
     }
 
     #[test]
-    fn a_stored_r2_of_one_row_is_refused_and_other_partitions_keep_theirs() {
-        // Earlier versions stored 1.0 or 0.0 for one row.
-        let (mut report, targets) = fold_report(1, None, |_| 0.0);
-        assert!(report.metrics.contains_key("r2"));
-        assert!(report.refuse_undefined_fold_r2("r2_score").is_err());
-        report.partition = PredictionPartition::Test;
-        let expected = report.clone();
-        report.withhold_undefined_fold_r2(&targets);
-        assert_eq!(report, expected);
-        report.refuse_undefined_fold_r2("r2").unwrap();
+    fn a_target_without_a_measured_value_has_no_score_and_says_so() {
+        let masks = Some(vec![vec![true, false], vec![true, false]]);
+        let report = fold_report(2, masks, |row| row as f64);
+        assert_eq!(report.metrics["rmse:a"], 0.0);
+        assert_eq!(report.undefined_metrics["rmse:b"], reason::NO_ROW);
+        let together = format!("target 2: {}", reason::NO_ROW);
+        assert_eq!(report.undefined_metrics["rmse"], together);
+        report.validate().unwrap();
+        let mut both = report.clone();
+        both.metrics.insert("rmse".into(), 1.0);
+        assert!(both.validate().is_err());
     }
 
     #[test]
@@ -3128,17 +2821,25 @@ mod tests {
                 block: target.clone(),
             })
             .collect::<Vec<_>>();
-        let weighted = |rows| {
+        let weighted = |first: Option<f64>| {
             let reports = blocks
                 .iter()
-                .zip([0.0, 1.0])
+                .zip([first, Some(1.0)])
                 .map(|(block, score)| {
                     let metrics = [RegressionMetricKind::R2];
                     let mut report =
                         score_regression_prediction_block(block, &target, &metrics).unwrap();
                     report.partition = PredictionPartition::Validation;
-                    report.row_count = rows;
-                    report.metrics.insert("r2".to_string(), score);
+                    report.metrics.clear();
+                    match score {
+                        Some(score) => {
+                            report.metrics.insert("r2".into(), score);
+                        }
+                        None => {
+                            let reason = reason::CONSTANT_TRUTH.to_string();
+                            report.undefined_metrics.insert("r2".into(), reason);
+                        }
+                    }
                     report
                 })
                 .collect::<Vec<_>>();
@@ -3157,9 +2858,9 @@ mod tests {
             .predictions
             .values
         };
-        assert_eq!(weighted(1), vec![vec![1.0], vec![3.0]]);
+        assert_eq!(weighted(None), vec![vec![1.0], vec![3.0]]);
         // The second fold has almost the whole weight when both scores are defined.
-        assert!((weighted(2)[0][0] - 2.0).abs() < 1e-6);
+        assert!((weighted(Some(0.0))[0][0] - 2.0).abs() < 1e-6);
     }
 
     #[test]
@@ -3461,7 +3162,7 @@ mod tests {
                     &[],
                     &targets,
                     &[],
-                    RegressionMetricKind::Accuracy,
+                    &RegressionMetricKind::Accuracy.into(),
                     scoring,
                     &|_| false,
                 )
@@ -3683,25 +3384,25 @@ mod tests {
         for mask in [vec![vec![false, false]; 3], vec![vec![true, false]; 3]] {
             let mut invalid = targets.clone();
             invalid.validity_masks = Some(mask);
-            let error = score_regression_prediction_block(
+            let report = score_regression_prediction_block(
                 &predictions,
                 &invalid,
                 &[RegressionMetricKind::Rmse],
             )
-            .unwrap_err();
-            assert!(error.to_string().contains("no observed values"), "{error}");
+            .unwrap();
+            let why = &report.undefined_metrics["rmse"];
+            assert!(why.contains(reason::NO_ROW), "{why}");
+            assert!(!report.metrics.contains_key("rmse"));
         }
-        // An external test cohort scores the target that it has.
+        // An external test cohort scores the target that it has. All of them have no score.
         let mut held_out = predictions.clone();
         held_out.partition = PredictionPartition::Test;
         let mut hidden = targets.clone();
         hidden.validity_masks = Some(vec![vec![true, false]; 3]);
         let metrics = [RegressionMetricKind::Rmse];
         let report = score_regression_prediction_block(&held_out, &hidden, &metrics).unwrap();
-        let [(_, whole), (name, own)] = report.metrics.iter().collect::<Vec<_>>()[..] else {
-            panic!("{:?}", report.metrics)
-        };
-        assert!(name.starts_with("rmse:") && whole == own);
+        assert_eq!(report.metrics.keys().collect::<Vec<_>>(), ["rmse:first"]);
+        assert!(report.undefined_metrics["rmse"].contains(reason::NO_ROW));
         let mut invalid = serde_json::to_value(&targets).unwrap();
         invalid["validity_masks"][0][0] = serde_json::json!(1);
         assert!(serde_json::from_value::<RegressionTargetBlock>(invalid).is_err());
@@ -3840,19 +3541,19 @@ mod tests {
     fn metric_objectives_match_selection_direction() {
         assert_eq!(
             RegressionMetricKind::Rmse.objective(),
-            MetricObjective::Minimize
+            Some(MetricObjective::Minimize)
         );
         assert_eq!(
             RegressionMetricKind::Mae.objective(),
-            MetricObjective::Minimize
+            Some(MetricObjective::Minimize)
         );
         assert_eq!(
             RegressionMetricKind::Mse.objective(),
-            MetricObjective::Minimize
+            Some(MetricObjective::Minimize)
         );
         assert_eq!(
             RegressionMetricKind::R2.objective(),
-            MetricObjective::Maximize
+            Some(MetricObjective::Maximize)
         );
     }
 
@@ -4023,10 +3724,9 @@ mod tests {
             .contains("metric producer_port"));
         invalid.producer_port = None;
         invalid.values[0][0] = f64::MAX;
-        assert!(score(&invalid)
-            .unwrap_err()
-            .to_string()
-            .contains("metric reduction"));
+        let report = score(&invalid).unwrap();
+        assert!(report.metrics.is_empty());
+        assert_eq!(report.undefined_metrics["rmse"], reason::TOO_LARGE);
     }
 
     #[test]
@@ -4209,7 +3909,7 @@ mod tests {
     }
 
     #[test]
-    fn constant_target_r2_is_finite_and_deterministic() {
+    fn a_constant_target_has_no_r2() {
         let targets = RegressionTargetBlock {
             validity_masks: None,
             level: PredictionLevel::Sample,
@@ -4233,7 +3933,11 @@ mod tests {
             &[RegressionMetricKind::R2],
         )
         .unwrap();
-        assert_close(exact_report.metrics["r2"], 1.0);
+        let why = |report: &RegressionMetricReport| {
+            assert!(report.metrics.is_empty());
+            report.undefined_metrics["r2"].clone()
+        };
+        assert_eq!(why(&exact_report), reason::CONSTANT_TRUTH);
 
         let off_predictions = PredictionBlock {
             values: vec![vec![2.0], vec![3.0]].into(),
@@ -4245,7 +3949,7 @@ mod tests {
             &[RegressionMetricKind::R2],
         )
         .unwrap();
-        assert_close(off_report.metrics["r2"], 0.0);
+        assert_eq!(why(&off_report), reason::CONSTANT_TRUTH);
     }
 
     fn score_report(
@@ -4415,9 +4119,10 @@ mod tests {
             RegressionMetricKind::BalancedAccuracy,
             RegressionMetricKind::Accuracy,
             RegressionMetricKind::F1,
-        ];
+        ][..];
         let default = score_regression_prediction_block(&predictions, &targets, metrics).unwrap();
-        let report = score_sample_block(&predictions, &targets, metrics, true, None).unwrap();
+        let report =
+            score_sample_block(&predictions, &targets, &metrics.into(), true, None).unwrap();
         // Each column predicts a constant, so one of its two recalls is zero.
         // The weighted F1 of each column is 3/4 of 6/7.
         assert_eq!(report.metrics, default.metrics);
@@ -4441,16 +4146,17 @@ mod tests {
         let candidate = report.into_candidate_score("candidate:binary").unwrap();
         assert_close(candidate.metrics["balanced_accuracy"], 0.5);
         predictions.values[3].copy_from_slice(&[1.0, 0.0]);
-        let perfect = score_sample_block(&predictions, &targets, metrics, true, None).unwrap();
+        let perfect =
+            score_sample_block(&predictions, &targets, &metrics.into(), true, None).unwrap();
         assert_close(perfect.metrics["balanced_accuracy"], 1.0);
         targets.target_names.swap(0, 1);
-        assert!(score_sample_block(&predictions, &targets, metrics, true, None).is_err());
+        assert!(score_sample_block(&predictions, &targets, &metrics.into(), true, None).is_err());
         targets.target_names.swap(0, 1);
         targets.values[0][0] = 2.0;
-        assert!(score_sample_block(&predictions, &targets, metrics, true, None).is_err());
+        assert!(score_sample_block(&predictions, &targets, &metrics.into(), true, None).is_err());
         targets.values[0][0] = 1.0;
         predictions.values[0][0] = 0.6;
-        assert!(score_sample_block(&predictions, &targets, metrics, true, None).is_err());
+        assert!(score_sample_block(&predictions, &targets, &metrics.into(), true, None).is_err());
     }
 
     #[test]
@@ -4480,8 +4186,8 @@ mod tests {
                     .collect(),
                 target_names: names.clone(),
             };
-            let metrics = &[RegressionMetricKind::BalancedAccuracy];
-            score_sample_block(&predictions, &targets, metrics, true, None)
+            let metrics = &[RegressionMetricKind::BalancedAccuracy][..];
+            score_sample_block(&predictions, &targets, &metrics.into(), true, None)
                 .unwrap()
                 .metrics["balanced_accuracy"]
         };
@@ -4635,7 +4341,7 @@ mod tests {
         // Both maximize — the host SELECT ranks them in the same direction.
         assert_eq!(
             RegressionMetricKind::BalancedAccuracy.objective(),
-            MetricObjective::Maximize
+            Some(MetricObjective::Maximize)
         );
     }
 

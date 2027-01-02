@@ -5,7 +5,7 @@
 //! Also the average, which ends in `merge: mean` and fits nothing after the branches.
 
 use super::training_finals::is_mean;
-use super::training_request::{read_metric, refuse, two_inner_folds, unsupported};
+use super::training_request::{known_metric, refuse, two_inner_folds, unknown_metric, unsupported};
 use super::*;
 
 use crate::fold::FoldAssignment;
@@ -75,8 +75,9 @@ struct StackModel<'a> {
 /// Completes each final model with its inner folds, its refit rule and its models.
 pub(super) struct StackLowering<'a> {
     data: &'a TrainingDataFacts,
-    /// The metric of the run, for each choice or weight without its own.
-    metric: RegressionMetricKind,
+    /// The metric of each choice or weight without its own. None when the run ranks by a metric
+    /// of the host.
+    metric: Option<RegressionMetricKind>,
     /// The recipe declares the inner folds of every model.
     has_inner_cv: bool,
     /// The models before the current step, in written order.
@@ -101,7 +102,7 @@ pub(super) struct StackLowering<'a> {
 impl<'a> StackLowering<'a> {
     pub(super) fn new(
         data: &'a TrainingDataFacts,
-        metric: RegressionMetricKind,
+        metric: Option<RegressionMetricKind>,
         has_inner_cv: bool,
     ) -> Self {
         Self {
@@ -548,7 +549,8 @@ impl<'a> StackLowering<'a> {
         if let Some(rule) = step.metadata.get(TEST_AGGREGATION) {
             rules.insert(TEST_AGGREGATION.into(), rule.clone());
             if rule != "mean" {
-                rules.insert(TEST_METRIC.into(), self.metric.name().into());
+                let metric = self.metric.ok_or_else(|| no_metric_of_the_host(path))?;
+                rules.insert(TEST_METRIC.into(), metric.name().into());
             }
         }
         // Each fold predicts the test rows too, with its own branch models.
@@ -735,12 +737,17 @@ fn separate_tables(steps: &mut Vec<PipelineDslStep>) -> Result<()> {
     Ok(())
 }
 
+fn no_metric_of_the_host(path: &str) -> DagMlError {
+    let detail = "a merge does not read a metric of the host: write one of this library in `metric` of the merge";
+    refuse(path, "metric", detail)
+}
+
 /// Write what a selector leaves open: the metric of its choice or of its weights, and the
 /// probabilities that a mean of classifiers reads.
 fn complete_selector(
     selector: &mut PipelineDslMergeSelector,
     classifies: bool,
-    default: RegressionMetricKind,
+    default: Option<RegressionMetricKind>,
     path: &str,
 ) -> Result<()> {
     let refused = |key: &str, detail: &str| Err(refuse(path, key, detail));
@@ -760,13 +767,19 @@ fn complete_selector(
         let of_probabilities = named.filter(|metric| {
             classifies && metric.diagnostic_operand == Some(ValidationOperand::Probabilities)
         });
-        let metric = selector.metric.as_ref();
-        selector.metric = Some(match of_probabilities {
-            Some(metric) => metric.canonical_name.into(),
-            None => read_metric(path, "metric", metric, None, default)?
-                .name()
-                .into(),
-        });
+        let metric = match (&selector.metric, of_probabilities) {
+            (_, Some(metric)) => metric.canonical_name,
+            (None, _) => default.ok_or_else(|| no_metric_of_the_host(path))?.name(),
+            (Some(name), _) => match known_metric(path, name)? {
+                Some(RegressionMetricKind::RmseScaled) => {
+                    let detail = "a merge has no standard deviation of the targets for `rmse_scaled`: write another metric, such as `r2`";
+                    return refused("metric", detail);
+                }
+                Some(known) => known.name(),
+                None => return Err(unknown_metric(path, name, "")),
+            },
+        };
+        selector.metric = Some(metric.into());
     }
     Ok(())
 }

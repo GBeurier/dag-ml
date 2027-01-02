@@ -39,7 +39,8 @@ impl HostHpoParameterBinding {
 pub struct HostHpoSearchRequest {
     pub target_node: NodeId,
     pub trial_budget: u32,
-    pub metric: RegressionMetricKind,
+    /// A metric of this crate, or the name of one of the host.
+    pub metric: String,
     pub direction: crate::selection::MetricObjective,
     pub optimizer_descriptor: BTreeMap<String, serde_json::Value>,
     /// Consecutive trial budgets for a phased optimizer. Empty means one
@@ -210,13 +211,7 @@ impl HostHpoSearchRequest {
             || profile.build.blas
             || profile.build.openmp
             || profile.build.cuda
-            || !matches!(
-                self.metric,
-                RegressionMetricKind::Mse
-                    | RegressionMetricKind::Rmse
-                    | RegressionMetricKind::Mae
-                    | RegressionMetricKind::R2
-            )
+            || !["mse", "rmse", "mae", "r2"].contains(&self.metric.as_str())
             || self
                 .optimizer_descriptor
                 .get("sampler")
@@ -286,15 +281,6 @@ impl HostHpoSearchRequest {
             ));
         }
         self.validated_phase_budgets()?;
-        if let Some(folds) = &plan.fold_set {
-            // The score of all folds together has every row, so it needs no minimum per fold.
-            if self.fold_score_reduction.is_some()
-                || self.progressive_pruning
-                || folds.folds.len() == 1
-            {
-                crate::metrics::refuse_undefined_r2_folds(self.metric, folds)?;
-            }
-        }
         crate::python_torch_profile::validate_torch_search(plan, self)?;
         if let Some(catalogue) = &self.structural_catalogue {
             if catalogue.topology_contract.is_some() && self.progressive_pruning {

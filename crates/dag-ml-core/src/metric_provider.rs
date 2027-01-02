@@ -1,7 +1,6 @@
-//! Typed metric-provider dispatch shared by native and binding-local implementations.
+//! The record of one evaluation of a metric, which a host and the native code check alike.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -15,8 +14,7 @@ use crate::criteria::{
 };
 use crate::error::{DagMlError, Result};
 use crate::ids::{FoldId, GroupId, NodeId, ObservationId, SampleId, TargetId, VariantId};
-use crate::implementation_registry::LocalImplementationRegistry;
-use crate::metrics::{compute_metric_per_target, RegressionMetricKind, ScoreTables};
+use crate::metrics::RegressionMetricKind;
 use crate::oof::PredictionPartition;
 use crate::policy::PredictionLevel;
 use crate::training::PredictionKind;
@@ -386,16 +384,12 @@ impl MetricEvaluationResult {
         self.reduce(task)
     }
 
-    fn aggregate_for_validated_task(&self, task: ValidatedMetricTask<'_>) -> Result<f64> {
-        self.validate_against_validated(task)?;
-        self.reduce(task.task)
-    }
-
     fn reduce(&self, task: &MetricEvaluationTask) -> Result<f64> {
         let value = match task.metric.spec.reduction {
             MetricReduction::Global => self.values[0].value,
             MetricReduction::Mean => {
-                return metric_mean(self.values.iter().map(|value| value.value))
+                let sum = self.values.iter().map(|value| value.value).sum::<f64>();
+                sum / self.values.len() as f64
             }
             MetricReduction::Sum => self.values.iter().map(|value| value.value).sum(),
             MetricReduction::WeightedMean => {
@@ -413,74 +407,10 @@ impl MetricEvaluationResult {
                 weighted_sum / weights.iter().sum::<f64>()
             }
         };
-        finite_reduction(value)
-    }
-}
-
-pub(crate) fn metric_mean(values: impl ExactSizeIterator<Item = f64>) -> Result<f64> {
-    let count = values.len();
-    finite_reduction(values.sum::<f64>() / count as f64)
-}
-
-fn finite_reduction(value: f64) -> Result<f64> {
-    if !value.is_finite() {
-        return result_error("metric reduction produced a non-finite value");
-    }
-    Ok(value)
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ValidatedMetricEvaluation {
-    pub result: MetricEvaluationResult,
-    pub aggregate: f64,
-}
-
-pub trait MetricProvider: Send + Sync {
-    fn evaluate(&self, task: &MetricEvaluationTask) -> Result<MetricEvaluationResult>;
-}
-
-enum RegisteredMetricProvider {
-    External(Arc<dyn MetricProvider>),
-    BuiltIn(BuiltinMetricProvider),
-}
-
-#[derive(Default)]
-pub struct MetricProviderRegistry {
-    providers: LocalImplementationRegistry<RegisteredMetricProvider>,
-}
-
-impl MetricProviderRegistry {
-    pub fn register(
-        &mut self,
-        descriptor: ImplementationDescriptor,
-        provider: Arc<dyn MetricProvider>,
-    ) -> Result<()> {
-        self.register_entry(descriptor, RegisteredMetricProvider::External(provider))
-    }
-
-    fn register_entry(
-        &mut self,
-        descriptor: ImplementationDescriptor,
-        provider: RegisteredMetricProvider,
-    ) -> Result<()> {
-        descriptor.validate()?;
-        if descriptor.semantic_kind != ImplementationSemanticKind::Metric {
-            return task_error("metric provider registry rejects non-metric descriptor");
+        if !value.is_finite() {
+            return result_error("metric reduction produced a non-finite value");
         }
-        self.providers.register(descriptor, provider)
-    }
-
-    pub fn evaluate(&self, task: &MetricEvaluationTask) -> Result<ValidatedMetricEvaluation> {
-        let validated = task.validated()?;
-        let provider = self.providers.resolve_metric(&task.metric)?;
-        let result = match provider {
-            RegisteredMetricProvider::External(provider) => provider.evaluate(task)?,
-            RegisteredMetricProvider::BuiltIn(provider) => {
-                provider.evaluate_validated(validated)?
-            }
-        };
-        let aggregate = result.aggregate_for_validated_task(validated)?;
-        Ok(ValidatedMetricEvaluation { result, aggregate })
+        Ok(value)
     }
 }
 
@@ -507,69 +437,6 @@ pub fn builtin_metric_reference(metric: RegressionMetricKind) -> Result<MetricRe
     };
     reference.validate()?;
     Ok(reference)
-}
-
-pub fn builtin_metric_registry() -> Result<MetricProviderRegistry> {
-    let mut registry = MetricProviderRegistry::default();
-    let metrics = RegressionMetricKind::ALL.into_iter();
-    for metric in metrics.filter(|metric| !metric.needs_probabilities()) {
-        let reference = builtin_metric_reference(metric)?;
-        registry.register_entry(
-            reference.implementation,
-            RegisteredMetricProvider::BuiltIn(BuiltinMetricProvider { metric }),
-        )?;
-    }
-    Ok(registry)
-}
-
-struct BuiltinMetricProvider {
-    metric: RegressionMetricKind,
-}
-
-impl BuiltinMetricProvider {
-    fn evaluate_values(&self, task: &MetricEvaluationTask) -> Result<Vec<MetricEvaluationValue>> {
-        let expected_id = format!("dagml.metric.{}@1", self.metric.name());
-        if task.metric.spec.metric_id != expected_id {
-            return result_error(format!(
-                "built-in provider `{}` cannot evaluate `{}`",
-                self.metric.name(),
-                task.metric.spec.metric_id
-            ));
-        }
-        let predictions = task
-            .predictions
-            .iter()
-            .map(Vec::as_slice)
-            .collect::<Vec<_>>();
-        let targets = task.targets.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        let values = compute_metric_per_target(
-            self.metric,
-            task.output_ids.len(),
-            &predictions,
-            &targets,
-            &[],
-            &mut ScoreTables::default(),
-        )
-        .into_iter()
-        .zip(&task.output_ids)
-        .map(|(value, output_id)| MetricEvaluationValue {
-            unit_id: None,
-            output_id: Some(output_id.clone()),
-            value,
-        })
-        .collect();
-        Ok(values)
-    }
-
-    fn evaluate_validated(&self, task: ValidatedMetricTask<'_>) -> Result<MetricEvaluationResult> {
-        MetricEvaluationResult::for_validated_task(task, self.evaluate_values(task.task)?)
-    }
-}
-
-impl MetricProvider for BuiltinMetricProvider {
-    fn evaluate(&self, task: &MetricEvaluationTask) -> Result<MetricEvaluationResult> {
-        MetricEvaluationResult::for_task(task, self.evaluate_values(task)?)
-    }
 }
 
 fn validate_finite_matrix(label: &str, values: &[Vec<f64>], expected_rows: usize) -> Result<usize> {
@@ -705,8 +572,6 @@ fn result_error<T>(message: impl Into<String>) -> Result<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     use serde_json::json;
 
     use super::*;
@@ -785,34 +650,26 @@ mod tests {
         .unwrap()
     }
 
-    struct BiasProvider;
-
-    impl MetricProvider for BiasProvider {
-        fn evaluate(&self, task: &MetricEvaluationTask) -> Result<MetricEvaluationResult> {
-            let values = task
-                .unit_ids
-                .iter()
-                .zip(task.predictions.iter().zip(&task.targets))
-                .map(|(unit_id, (prediction, target))| MetricEvaluationValue {
-                    unit_id: Some(unit_id.clone()),
-                    output_id: None,
-                    value: prediction[0] - target[0],
-                })
-                .collect();
-            MetricEvaluationResult::for_task(task, values)
-        }
+    fn errors_of(task: &MetricEvaluationTask) -> MetricEvaluationResult {
+        let values = task
+            .unit_ids
+            .iter()
+            .zip(task.predictions.iter().zip(&task.targets))
+            .map(|(unit_id, (prediction, target))| MetricEvaluationValue {
+                unit_id: Some(unit_id.clone()),
+                output_id: None,
+                value: prediction[0] - target[0],
+            })
+            .collect();
+        MetricEvaluationResult::for_task(task, values).unwrap()
     }
 
     #[test]
-    fn custom_metric_registry_executes_and_reduces_provider_values() {
+    fn the_values_of_each_unit_give_the_mean() {
         let task = custom_task();
-        let mut registry = MetricProviderRegistry::default();
-        registry
-            .register(task.metric.implementation.clone(), Arc::new(BiasProvider))
-            .unwrap();
-        let evaluation = registry.evaluate(&task).unwrap();
-        assert_eq!(evaluation.aggregate, 1.5);
-        assert_eq!(evaluation.result.values.len(), 2);
+        let result = errors_of(&task);
+        assert_eq!(result.values.len(), 2);
+        assert_eq!(result.aggregate_for_task(&task).unwrap(), 1.5);
     }
 
     #[test]
@@ -832,7 +689,7 @@ mod tests {
     #[test]
     fn provider_result_rejects_nonfinite_wrong_scope_coverage_and_fingerprint() {
         let task = custom_task();
-        let valid = BiasProvider.evaluate(&task).unwrap();
+        let valid = errors_of(&task);
 
         let mut nonfinite = valid.clone();
         nonfinite.values[0].value = f64::NAN;
@@ -871,53 +728,9 @@ mod tests {
     }
 
     #[test]
-    fn built_in_registry_uses_existing_metric_kernel_and_per_output_reduction() {
-        let reference = builtin_metric_reference(RegressionMetricKind::Rmse).unwrap();
-        let task = MetricEvaluationTask::new(
-            "metric-request:rmse",
-            reference,
-            LearningTaskKind::Regression,
-            PredictionKind::RegressionPoint,
-            sample_scope(),
-            vec![
-                MetricUnitId::Sample(SampleId::new("sample:0").unwrap()),
-                MetricUnitId::Sample(SampleId::new("sample:1").unwrap()),
-            ],
-            vec![vec![2.0, 4.0], vec![4.0, 8.0]],
-            vec![vec![1.0, 2.0], vec![3.0, 6.0]],
-            vec!["a".to_string(), "b".to_string()],
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        let evaluation = builtin_metric_registry().unwrap().evaluate(&task).unwrap();
-        assert_eq!(evaluation.result.values[0].value, 1.0);
-        assert_eq!(evaluation.result.values[1].value, 2.0);
-        assert_eq!(evaluation.aggregate, 1.5);
-    }
-
-    #[test]
-    fn registry_rejects_descriptor_substitution_even_with_same_registry_key() {
-        let task = custom_task();
-        let mut substituted = task.metric.implementation.clone();
-        substituted.implementation_version = "2.0.0".to_string();
-        substituted.descriptor_fingerprint = substituted.compute_fingerprint().unwrap();
-        let mut registry = MetricProviderRegistry::default();
-        registry
-            .register(substituted, Arc::new(BiasProvider))
-            .unwrap();
-        assert!(registry
-            .evaluate(&task)
-            .unwrap_err()
-            .to_string()
-            .contains("descriptor"));
-    }
-
-    #[test]
     fn public_task_and_result_apis_reject_mutation_and_preserve_error_order() {
         let task = custom_task();
-        let result = BiasProvider.evaluate(&task).unwrap();
+        let result = errors_of(&task);
         let mut tampered = task.clone();
         tampered.predictions[0][0] += 1.0;
         let expected = tampered.validate().unwrap_err().to_string();
@@ -995,96 +808,43 @@ mod tests {
             .contains("duplicate unit ids"));
     }
 
-    struct ReturningProvider {
-        result: MetricEvaluationResult,
-        calls: Arc<AtomicUsize>,
-    }
-
-    impl MetricProvider for ReturningProvider {
-        fn evaluate(&self, _: &MetricEvaluationTask) -> Result<MetricEvaluationResult> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(self.result.clone())
-        }
-    }
-
     #[test]
-    fn externally_registered_builtin_descriptor_keeps_all_result_guards() {
+    fn the_result_of_a_built_in_metric_keeps_all_guards() {
         let mut task = custom_task();
         task.metric = builtin_metric_reference(RegressionMetricKind::Rmse).unwrap();
         task.task_fingerprint = task.compute_fingerprint().unwrap();
-        let valid = builtin_metric_registry()
-            .unwrap()
-            .evaluate(&task)
-            .unwrap()
-            .result;
-        let mut cases = Vec::new();
-        let mut result = valid.clone();
-        result.values[0].value = f64::NAN;
-        cases.push((result, "non-finite"));
-        let mut result = valid.clone();
-        result.request_id.push_str(":substituted");
-        result.result_fingerprint = result.compute_fingerprint().unwrap();
-        cases.push((result, "identity/fingerprint"));
-        let mut result = valid.clone();
-        result.scope.partition = PredictionPartition::Test;
-        result.result_fingerprint = result.compute_fingerprint().unwrap();
-        cases.push((result, "scope"));
-        let mut result = valid.clone();
-        result.values[0].output_id = Some("unknown".to_string());
-        result.result_fingerprint = result.compute_fingerprint().unwrap();
-        cases.push((result, "scope/order"));
-        let mut result = valid.clone();
-        result.values.clear();
-        result.result_fingerprint = result.compute_fingerprint().unwrap();
-        cases.push((result, "returned no values"));
-        let mut result = valid.clone();
-        result.values.push(result.values[0].clone());
-        result.result_fingerprint = result.compute_fingerprint().unwrap();
-        cases.push((result, "coverage"));
-        let mut result = valid.clone();
-        result.result_fingerprint = "0".repeat(64);
-        cases.push((result, "result fingerprint mismatch"));
-        for (result, expected) in cases {
-            let calls = Arc::new(AtomicUsize::new(0));
-            let mut registry = MetricProviderRegistry::default();
-            registry
-                .register(
-                    task.metric.implementation.clone(),
-                    Arc::new(ReturningProvider {
-                        result,
-                        calls: Arc::clone(&calls),
-                    }),
-                )
-                .unwrap();
-            assert!(
-                registry
-                    .evaluate(&task)
-                    .unwrap_err()
-                    .to_string()
-                    .contains(expected),
-                "{expected}"
-            );
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
-        }
-
-        let calls = Arc::new(AtomicUsize::new(0));
-        let mut registry = MetricProviderRegistry::default();
-        registry
-            .register(
-                task.metric.implementation.clone(),
-                Arc::new(ReturningProvider {
-                    result: valid,
-                    calls: Arc::clone(&calls),
-                }),
-            )
-            .unwrap();
-        task.predictions[0][0] += 1.0;
-        assert!(registry
-            .evaluate(&task)
-            .unwrap_err()
-            .to_string()
-            .contains("task fingerprint mismatch"));
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let value = MetricEvaluationValue {
+            unit_id: None,
+            output_id: Some("target".into()),
+            value: 2.5_f64.sqrt(),
+        };
+        let valid = MetricEvaluationResult::for_task(&task, vec![value]).unwrap();
+        let refused = |change: &dyn Fn(&mut MetricEvaluationResult), expected: &str| {
+            let mut result = valid.clone();
+            change(&mut result);
+            if result.values.iter().all(|value| value.value.is_finite()) {
+                result.result_fingerprint = result.compute_fingerprint().unwrap();
+            }
+            let error = result.aggregate_for_task(&task).unwrap_err().to_string();
+            assert!(error.contains(expected), "{expected}: {error}");
+        };
+        refused(&|result| result.values[0].value = f64::NAN, "non-finite");
+        refused(
+            &|result| result.request_id.push('x'),
+            "identity/fingerprint",
+        );
+        let test = PredictionPartition::Test;
+        refused(&|result| result.scope.partition = test.clone(), "scope");
+        let unknown = Some("unknown".to_string());
+        refused(
+            &|result| result.values[0].output_id = unknown.clone(),
+            "scope/order",
+        );
+        refused(&|result| result.values.clear(), "returned no values");
+        refused(
+            &|result| result.values.push(result.values[0].clone()),
+            "coverage",
+        );
     }
 
     #[cfg(dag_ml_workspace_contract_fixtures)]

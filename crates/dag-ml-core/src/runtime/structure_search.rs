@@ -123,7 +123,7 @@ impl<'a> StructureSearch<'a> {
             template.campaign.clone(),
             &registry,
         )?;
-        let metric = crate::training_runtime::parse_selection_metric(request)?;
+        let metric = &request.options.selection.metric;
         let target = catalogue.entries[0].target_node.clone();
         let named = catalogue.entries.iter().map(|one| {
             let id = one.recipe_id.to_string();
@@ -281,8 +281,10 @@ impl StructureSearchOutcome {
         outcome.warnings.sort();
         outcome.diagnostics.insert("tuning".into(), self.summary);
         let fold_predictions = std::mem::take(&mut outcome.fold_predictions);
+        let selection = outcome.selection.take();
         outcome = outcome.signed()?;
         outcome.fold_predictions = fold_predictions;
+        outcome.selection = selection;
         Ok(outcome)
     }
 }
@@ -293,7 +295,7 @@ impl StructureSearchOutcome {
 pub(super) fn search_request(
     tuning: &DslTuningOptions,
     mut written: serde_json::Value,
-    metric: RegressionMetricKind,
+    metric: &SelectionMetric,
     target: NodeId,
     grid: Option<&GridProposals>,
 ) -> Result<HostHpoSearchRequest> {
@@ -302,8 +304,8 @@ pub(super) fn search_request(
     let measured = intervals.as_ref().map(|own| own.metric);
     let mut optimizer = serde_json::json!({
         "engine": tuning.engine, "sampler": tuning.sampler(), "pruner": pruner, "seed": tuning.seed(),
-        "metric": measured.map_or(metric.name(), IntervalMetric::name),
-        "direction": measured.map_or(metric.objective(), IntervalMetric::objective),
+        "metric": measured.map_or(metric.name.as_str(), |own| own.name()),
+        "direction": measured.map_or(metric.objective, IntervalMetric::objective),
     });
     if let Some(own) = &intervals {
         optimizer["coverage"] = own.coverage.into();
@@ -327,8 +329,8 @@ pub(super) fn search_request(
     Ok(HostHpoSearchRequest {
         target_node: target,
         trial_budget: trials,
-        metric,
-        direction: metric.objective(),
+        metric: metric.name.clone(),
+        direction: metric.objective,
         optimizer_descriptor: serde_json::from_value(optimizer)?,
         phase_trial_budgets: phases.collect(),
         progressive_pruning: pruner != "none",
@@ -498,6 +500,7 @@ impl Trials<'_> {
                 HostHpoTerminalTrial::Complete { evidence } => self.tell(index, evidence.score)?,
                 HostHpoTerminalTrial::Pruned { .. } => self.pruned(index)?,
                 HostHpoTerminalTrial::Failed { error, .. } => {
+                    self.records.last_mut().expect("a planned trial").error = Some(error.clone());
                     self.failures.push(error.clone());
                     self.fail(index, error)?;
                 }
@@ -540,6 +543,8 @@ impl HostHpoProposalSource for Trials<'_> {
                 name_steps(&mut self.proposal, self.named);
                 std::mem::take(&mut self.proposal)
             },
+            node_params: trial.param_overrides_by_node()?,
+            error: None,
             score: None,
             elapsed_ns: None,
         });
@@ -548,8 +553,10 @@ impl HostHpoProposalSource for Trials<'_> {
     }
 
     fn evaluation_failed(&mut self, index: u32, error: DagMlError) -> DagMlError {
-        let choices = describe(&self.records.last().expect("a planned trial").choices);
+        let trial = self.records.last_mut().expect("a planned trial");
+        let choices = describe(&trial.choices);
         if let DagMlError::OperatorFailure { summary, .. } = &error {
+            trial.error = Some(summary.clone());
             self.failures.push(format!("{choices} ({summary})"));
         }
         error_in(error, format_args!("trial {index} ({choices})"))
@@ -587,7 +594,10 @@ fn search_signs_whole_numbers_without_changing_the_choices_or_ranges() {
         let request = search_request(
             &options,
             written,
-            RegressionMetricKind::Rmse,
+            &SelectionMetric {
+                name: "rmse".into(),
+                objective: crate::selection::MetricObjective::Minimize,
+            },
             NodeId::new("model").unwrap(),
             None,
         )

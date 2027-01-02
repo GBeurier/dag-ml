@@ -860,6 +860,12 @@ impl PipelineCompiler {
                     })?,
                 );
             }
+            let outer = crate::runtime::branch_path(&extra_metadata);
+            if !outer.is_empty() {
+                let own = crate::runtime::branch_name(&branch_metadata);
+                let path = outer.into_iter().chain(own).collect();
+                branch_metadata.insert(BRANCH_PATH.to_string(), path);
+            }
             // The name of an outer branch is not that of this one.
             let outer = extra_metadata.iter().filter(|(key, _)| *key != BRANCH_NAME);
             for (key, value) in outer {

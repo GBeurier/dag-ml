@@ -70,6 +70,7 @@ pub mod training;
 pub mod training_runtime;
 mod training_units;
 pub mod watching;
+pub mod without_samples;
 
 pub use aggregation::*;
 pub use artifact_facets::*;
@@ -122,12 +123,15 @@ pub use terminal_procedure::*;
 pub use training::*;
 pub use training_runtime::*;
 pub use watching::*;
+pub use without_samples::HostRecord;
 
 pub use fold_hpo::*;
 
 mod state_bytes;
 pub(crate) use dag_ml_data_core::stable_json;
-pub use dag_ml_data_core::{stable_json::to_vec as stable_json_bytes, Matrix, NameList, Shared};
+pub use dag_ml_data_core::{
+    stable_json::to_vec as stable_json_bytes, Matrix, NameList, Numbers, Shared,
+};
 pub use state_bytes::{without_states, FittedStates, StateBytes, StatesBeside};
 
 pub mod public_robustness;

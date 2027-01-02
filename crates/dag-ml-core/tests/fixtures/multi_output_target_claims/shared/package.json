@@ -480,11 +480,11 @@
   "training_request_fingerprint": "832ab0ba71f4557845d8ea0a005d53262daac22460dd764f754ddd5f2f754f7f",
   "training_outcome": {
     "outcome_id": "outcome:probe.models-shared",
-    "outcome_fingerprint": "dfbccff34d01a4a363bb381bbbc3b2c5ee6ec89de8ba38e3b4182de3fda3fc2e",
+    "outcome_fingerprint": "0db0de795eb4e6872c4f82ac38aa8a66789aff5a9ffe3258149448b657fe1b98",
     "training_request_fingerprint": "832ab0ba71f4557845d8ea0a005d53262daac22460dd764f754ddd5f2f754f7f",
     "effective_plan_fingerprint": "5b5fd1fcafa74837b5d274bf247692f2493d35f3257f5a7ebe63e70888dfa281",
     "execution_bundle_id": "bundle:probe.models-shared",
-    "execution_bundle_fingerprint": "e628777243527f53461cb24cbe558d36400deac5ca1fff0fac865803d4e74aff",
+    "execution_bundle_fingerprint": "8924f7f1c5fde583310c88821aa02295222cb7eed7cd6a49a611fecd960ff531",
     "output_binding_fingerprints": [
       "2c8f415954ef45dff1fd807ffbb5de24150765c7d9966afa4af48519358675e9",
       "78235772c295a5f06027b60db6c70f30ee0c163312c56b2de33dfe821d530f22"
@@ -1360,10 +1360,12 @@
             "mae:protein": 0.0,
             "mse": 0.0,
             "mse:protein": 0.0,
-            "r2": 1.0,
-            "r2:protein": 1.0,
             "rmse": 0.0,
             "rmse:protein": 0.0
+          },
+          "undefined_metrics": {
+            "r2": "all the measured values are equal",
+            "r2:protein": "all the measured values are equal"
           }
         },
         {
@@ -1390,10 +1392,12 @@
             "mae:fat": 0.0,
             "mse": 0.0,
             "mse:fat": 0.0,
-            "r2": 1.0,
-            "r2:fat": 1.0,
             "rmse": 0.0,
             "rmse:fat": 0.0
+          },
+          "undefined_metrics": {
+            "r2": "all the measured values are equal",
+            "r2:fat": "all the measured values are equal"
           }
         },
         {
@@ -1420,10 +1424,12 @@
             "mae:protein": 0.0,
             "mse": 0.0,
             "mse:protein": 0.0,
-            "r2": 1.0,
-            "r2:protein": 1.0,
             "rmse": 0.0,
             "rmse:protein": 0.0
+          },
+          "undefined_metrics": {
+            "r2": "all the measured values are equal",
+            "r2:protein": "all the measured values are equal"
           }
         },
         {
@@ -1450,10 +1456,12 @@
             "mae:fat": 0.0,
             "mse": 0.0,
             "mse:fat": 0.0,
-            "r2": 1.0,
-            "r2:fat": 1.0,
             "rmse": 0.0,
             "rmse:fat": 0.0
+          },
+          "undefined_metrics": {
+            "r2": "all the measured values are equal",
+            "r2:fat": "all the measured values are equal"
           }
         },
         {
@@ -1480,10 +1488,12 @@
             "mae:protein": 0.0,
             "mse": 0.0,
             "mse:protein": 0.0,
-            "r2": 1.0,
-            "r2:protein": 1.0,
             "rmse": 0.0,
             "rmse:protein": 0.0
+          },
+          "undefined_metrics": {
+            "r2": "all the measured values are equal",
+            "r2:protein": "all the measured values are equal"
           }
         },
         {
@@ -1510,10 +1520,12 @@
             "mae:fat": 0.0,
             "mse": 0.0,
             "mse:fat": 0.0,
-            "r2": 1.0,
-            "r2:fat": 1.0,
             "rmse": 0.0,
             "rmse:fat": 0.0
+          },
+          "undefined_metrics": {
+            "r2": "all the measured values are equal",
+            "r2:fat": "all the measured values are equal"
           }
         },
         {
@@ -1540,10 +1552,12 @@
             "mae:protein": 0.0,
             "mse": 0.0,
             "mse:protein": 0.0,
-            "r2": 1.0,
-            "r2:protein": 1.0,
             "rmse": 0.0,
             "rmse:protein": 0.0
+          },
+          "undefined_metrics": {
+            "r2": "all the measured values are equal",
+            "r2:protein": "all the measured values are equal"
           }
         },
         {
@@ -1570,10 +1584,12 @@
             "mae:fat": 0.0,
             "mse": 0.0,
             "mse:fat": 0.0,
-            "r2": 1.0,
-            "r2:fat": 1.0,
             "rmse": 0.0,
             "rmse:fat": 0.0
+          },
+          "undefined_metrics": {
+            "r2": "all the measured values are equal",
+            "r2:fat": "all the measured values are equal"
           }
         }
       ]
@@ -1818,5 +1834,5 @@
       "load_mode": "native_portable"
     }
   ],
-  "package_fingerprint": "eb9f29090d04f5037f8e495405feaa0ce5200e103bba545c27953eed84f2f8c7"
+  "package_fingerprint": "387c4918fdb84ab88b033e6144dd965d53f67d43162bdfc95b2603b97c7ab75d"
 }

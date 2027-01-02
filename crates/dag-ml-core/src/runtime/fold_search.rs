@@ -376,10 +376,14 @@ impl FoldSearcher<'_> {
             None => "the search of the final model".into(),
         };
         let study = scope_plan(plan, variant, folds, node, &options.trial_params)?;
-        let metric = options.search.metric.as_deref();
-        let metric = metric.and_then(RegressionMetricKind::from_name);
-        let metric = metric
-            .ok_or_else(|| DagMlError::RuntimeValidation("the search names no metric".into()))?;
+        let (Some(name), Some(objective)) = (&options.search.metric, options.search.direction)
+        else {
+            return Err(DagMlError::RuntimeValidation(
+                "the search names no metric".into(),
+            ));
+        };
+        let name = name.clone();
+        let metric = SelectionMetric { name, objective };
         let paths = options.search.space.keys().collect();
         let grid = options.search.is_grid();
         let grid = grid.then(|| GridProposals::new(&options.search, [(None, paths)]));
@@ -389,7 +393,7 @@ impl FoldSearcher<'_> {
             written.as_object_mut().expect("options").extend(common);
         }
         let common = &options.search;
-        let mut search = search_request(common, written, metric, node.clone(), grid.as_ref())?;
+        let mut search = search_request(common, written, &metric, node.clone(), grid.as_ref())?;
         search.fold_score_reduction = Some(options.eval_mode);
         let paths = options.search.space.keys();
         search.parameter_bindings = paths

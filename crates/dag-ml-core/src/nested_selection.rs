@@ -1081,7 +1081,7 @@ fn select_on_folds(
         id: format!("selection:{}", request.id),
         metric: SelectionMetric {
             name: metric_name.clone(),
-            objective: request.selection_metric.objective(),
+            objective: request.selection_metric.ranking_objective()?,
         },
         required_metric_level: None,
         require_finite: true,

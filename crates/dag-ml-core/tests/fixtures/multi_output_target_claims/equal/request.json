@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "request_id": "replay:both-a-order",
-  "source_outcome_fingerprint": "0657af472085b7a6e202795f449a3710bfc649f85a52bd194d5c9d5ea9acd72c",
+  "source_outcome_fingerprint": "9157a8f577d081f2ca46c1116b88dbd67c30c3c26a77ee6cd5668ed8506d3c7e",
   "phase": "PREDICT",
   "data_envelope_keys": [
     "transform:snv.x"
@@ -10,5 +10,5 @@
     "output:a",
     "output:b"
   ],
-  "request_fingerprint": "4088a35d206288595d9a5ebd96c11a028fa12ed52f9e6c7cb4b41029008472ba"
+  "request_fingerprint": "9f181329af45e172d4dd4bfd032b2bbe1647695491b75a0e10cd7a7a471f3b08"
 }

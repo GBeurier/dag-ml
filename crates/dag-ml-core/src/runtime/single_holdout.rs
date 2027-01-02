@@ -632,7 +632,7 @@ where
             HoldoutScoring::Accuracy | HoldoutScoring::GraphAccuracy => {
                 ctx.collect_cross_fold_validation_scores_for_target(
                     FoldPartitionMode::Resampled,
-                    RegressionMetricKind::Accuracy,
+                    &RegressionMetricKind::Accuracy.into(),
                     Some(target_node),
                 )?;
                 // Taken once per completed candidate, from its own fit.

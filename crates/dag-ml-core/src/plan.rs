@@ -183,6 +183,11 @@ impl CampaignSpec {
 
     /// Require the declared split before fitting. Planning can precede materialization.
     pub(crate) fn require_materialized_split(&self) -> Result<()> {
+        if self.is_without_samples() {
+            return Err(DagMlError::CampaignValidation(
+                "this plan is that of a fitted model without its samples, which only predicts: train its recipe on the new data".into(),
+            ));
+        }
         if let Some(split) = &self.split_invocation {
             if split.fold_set.is_none()
                 && (split.refit_scope == RefitScope::HoldoutTrain || split.controller_id.is_some())
@@ -874,14 +879,16 @@ impl ExecutionPlan {
             .split_invocation
             .as_ref()
             .and_then(|split| split.fold_set.as_ref());
-        if self.fold_set.as_ref() != declared_folds {
+        // Without samples, the folds of a stack are their names alone, and no split makes them.
+        let without_samples = self.campaign.is_without_samples();
+        if !without_samples && self.fold_set.as_ref() != declared_folds {
             return Err(DagMlError::Planning(
                 "execution plan fold_set differs from the campaign split".into(),
             ));
         }
         validate_search_space_fingerprint(&self.graph_plan.graph, &self.campaign)?;
         validate_generation_override_targets(&self.graph_plan.graph, &self.variants)?;
-        if let Some(fold_set) = &self.fold_set {
+        if let Some(fold_set) = self.fold_set.as_ref().filter(|_| !without_samples) {
             fold_set.validate()?;
             // An all-observations fit view is resolved by the provider, not from the fold set,
             // so it cannot honour the target-missing declaration or a holdout REFIT scope.
@@ -1048,6 +1055,10 @@ impl ExecutionPlan {
                     target_plan.controller_id
                 )));
             }
+        }
+        // These rules compare the training rows, which a model without samples does not have.
+        if self.campaign.is_without_samples() {
+            return Ok(());
         }
         crate::class_vocabulary::validate_class_vocabulary_plan(self)?;
         crate::python_torch_profile::validate_torch_plan(self)?;

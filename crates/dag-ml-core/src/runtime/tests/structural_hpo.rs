@@ -41,7 +41,7 @@ pub(super) fn structural_host_fixture() -> (ExecutionPlan, HostHpoSearchRequest)
     let request = HostHpoSearchRequest {
         target_node: catalogue.entries[0].target_node.clone(),
         trial_budget: 4,
-        metric: RegressionMetricKind::Rmse,
+        metric: "rmse".into(),
         direction: crate::selection::MetricObjective::Minimize,
         optimizer_descriptor: BTreeMap::from([("owner".into(), json!("structural.fixture"))]),
         phase_trial_budgets: Vec::new(),

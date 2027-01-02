@@ -133,7 +133,15 @@ pub struct ConformalCalibrationCohort {
     pub physical_sample_ids: Vec<SampleId>,
     pub origin_sample_ids: Vec<SampleId>,
     pub target_names: Vec<String>,
+    /// How many samples calibrated, in the file of a model, which does not name them. Zero when
+    /// the lists above have them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unnamed_samples: u64,
     pub manifest_fingerprint: String,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 /// Complete, canonical provenance closure supplied by the replay boundary.
@@ -516,12 +524,7 @@ impl ConformalPresentationV2 {
                     .to_string(),
             ));
         }
-        if self.guarantee.calibration_sample_count
-            != u64::try_from(calibration.sample_ids.len()).map_err(|_| {
-                DagMlError::RuntimeValidation(
-                    "conformal presentation V2 calibration sample count exceeds u64".to_string(),
-                )
-            })?
+        if self.guarantee.calibration_sample_count != calibration.sample_count()
             || self.guarantee.multi_target_policy != calibration.multi_target_policy
             || self.guarantee.small_sample_policy != calibration.small_sample_policy
             || self.guarantee.quantiles != calibration.quantiles
@@ -679,14 +682,7 @@ pub fn build_conformal_presentation_v2(
         point_prediction: point_prediction.clone(),
         interval_block: (*interval_block).clone(),
         guarantee: ConformalPresentationGuaranteeV2 {
-            calibration_sample_count: u64::try_from(calibration.sample_ids.len()).map_err(
-                |_| {
-                    DagMlError::RuntimeValidation(
-                        "conformal presentation V2 calibration sample count exceeds u64"
-                            .to_string(),
-                    )
-                },
-            )?,
+            calibration_sample_count: calibration.sample_count(),
             multi_target_policy: calibration.multi_target_policy,
             small_sample_policy: calibration.small_sample_policy,
             quantiles: calibration.quantiles.clone(),
@@ -921,7 +917,6 @@ impl ConformalCalibration {
                 "conformal calibration requires a binding id and target names".to_string(),
             ));
         }
-        validate_unique_samples(&self.sample_ids)?;
         self.context.validate_for_calibration(self)?;
         if self.coverages.is_empty() || self.quantiles.len() != self.coverages.len() {
             return Err(DagMlError::RuntimeValidation(
@@ -940,11 +935,7 @@ impl ConformalCalibration {
                     .to_string(),
             ));
         }
-        let sample_count = u64::try_from(self.sample_ids.len()).map_err(|_| {
-            DagMlError::RuntimeValidation(
-                "conformal calibration sample count exceeds u64".to_string(),
-            )
-        })?;
+        let sample_count = self.sample_count();
         for (index, (coverage, quantile)) in self.coverages.iter().zip(&self.quantiles).enumerate()
         {
             let expected =
@@ -977,6 +968,28 @@ impl ConformalCalibration {
             ));
         }
         Ok(())
+    }
+
+    /// How many samples calibrated the intervals.
+    pub fn sample_count(&self) -> u64 {
+        match self.context.calibration_cohort.unnamed_samples {
+            0 => self.sample_ids.len() as u64,
+            count => count,
+        }
+    }
+
+    /// The same quantiles and guarantee, with the number of the samples in place of their names.
+    pub(crate) fn without_samples(mut self) -> Result<Self> {
+        let count = self.sample_count();
+        self.sample_ids.clear();
+        let cohort = &mut self.context.calibration_cohort;
+        cohort.unnamed_samples = count;
+        cohort.physical_sample_ids.clear();
+        cohort.origin_sample_ids.clear();
+        cohort.manifest_fingerprint = cohort.compute_fingerprint()?;
+        self.context.context_fingerprint = self.context.compute_fingerprint()?;
+        self.calibration_fingerprint = self.compute_fingerprint()?;
+        Ok(self)
     }
 
     pub fn apply(&self, predictions: &PredictionBlock) -> Result<ConformalIntervalBlock> {
@@ -1082,7 +1095,13 @@ impl ConformalCalibrationCohort {
                     .to_string(),
             ));
         }
-        validate_unique_samples(&self.physical_sample_ids)?;
+        if self.unnamed_samples == 0 {
+            validate_unique_samples(&self.physical_sample_ids)?;
+        } else if !self.physical_sample_ids.is_empty() || !self.origin_sample_ids.is_empty() {
+            return Err(DagMlError::RuntimeValidation(
+                "a conformal calibration names all its samples or counts them".to_string(),
+            ));
+        }
         if self.origin_sample_ids.iter().collect::<BTreeSet<_>>().len()
             != self.origin_sample_ids.len()
         {
@@ -1240,6 +1259,7 @@ mod tests {
             physical_sample_ids: ids.clone(),
             origin_sample_ids: ids,
             target_names: targets,
+            unnamed_samples: 0,
             manifest_fingerprint: String::new(),
         };
         cohort.manifest_fingerprint = cohort.compute_fingerprint().unwrap();

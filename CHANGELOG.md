@@ -30,8 +30,19 @@
 - The values of a block of predictions, of targets or of class probabilities are one `Matrix`, shared between the steps
   that read it, in place of a list for each row. The JSON form is the same, and refuses rows of different widths when it is read.
 
+- The results of a run are one typed store in the crate `dag-ml-results`: samples, models, folds, fits, evaluations and the
+  choice of the run, with its scores, averages and Parquet files. Scores are computed in one place, and a score without a
+  value has a reason: R² of equal measured values is no longer 0 or 1.
+- A run with several numeric targets ranks its models by `rmse_scaled`: the mean of the errors of the targets, each one
+  divided by the standard deviation of its training values. The units of a target no longer decide. Name `rmse` to keep the former rule.
+- `NumericMatrix::values` is `Numbers`, which a copy of a view shares. It was a `Vec<f64>`.
+- A stored model can leave out its samples: their names, groups, folds and measured values. It predicts as before, and a
+  new training needs its own data.
+- A metric of the host can rank the variants, choose the refits and lead a search.
+
 ### Removed
 
+- The results folder V2 and its functions `read_native_results_v2` and `write_native_results_v2`, in Rust and Python.
 - The evidence of realizations and the capture of host searches: their types, schemas, fixtures and checks. No released
   package wrote or read them. The checkpoint of a search keeps its version 1.
 

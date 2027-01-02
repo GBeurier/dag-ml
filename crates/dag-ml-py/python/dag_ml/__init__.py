@@ -112,7 +112,6 @@ from ._dag_ml import (
     loss_execution_attestation_json as _native_loss_execution_attestation_json,
 )
 from ._dag_ml import (
-    read_native_results_v2_json as _native_read_native_results_v2_json,
 )
 from ._dag_ml import (
     run_cv_refit_in_process_with_training_losses as _native_run_cv_refit_in_process_with_training_losses,
@@ -145,7 +144,6 @@ from ._dag_ml import (
     version as _native_version,
 )
 from ._dag_ml import (
-    write_native_results_v2_json as _native_write_native_results_v2_json,
 )
 
 # The loaded extension is the authoritative code version. Distribution metadata
@@ -210,8 +208,6 @@ _FACADE_EXPORTS = [
     "replay_loaded_predictor_package_json",
     "run_cv_refit_predict_in_process",
     "run_cv_refit_in_process_with_training_losses",
-    "read_native_results_v2",
-    "write_native_results_v2",
 ]
 
 
@@ -319,49 +315,6 @@ def count_template(
 ) -> int:
     """Count surviving positional occurrences, including duplicate values."""
     return OrderedTemplate(template, profile=profile, seed=seed, entropy=entropy).total_count
-
-
-def read_native_results_v2(run_dir: str | PathLike[str]) -> dict[str, Any]:
-    """Read a V2 native results directory through the Rust results store.
-
-    The returned mapping contains ``manifest``, ``score_set``, and
-    ``predictions``. It deliberately excludes artifact deserialization: callers
-    needing a fitted model must use an explicit, separately authorized export
-    path.
-    """
-
-    return json.loads(_native_read_native_results_v2_json(str(run_dir)))
-
-
-def write_native_results_v2(
-    run_dir: str | PathLike[str],
-    manifest: dict[str, Any],
-    score_set: dict[str, Any],
-    predictions: list[dict[str, Any]],
-) -> None:
-    """Write one validated native-results V2 directory through Rust.
-
-    The destination directory must already exist and must not already contain
-    any V2 core file. This operation owns only ``manifest.json``,
-    ``score_set.json``, and ``predictions.parquet``; host artifacts remain a
-    separately authorized boundary.
-    """
-
-    def dump(value: Any) -> str:
-        return json.dumps(
-            value,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-            allow_nan=False,
-        )
-
-    _native_write_native_results_v2_json(
-        str(run_dir),
-        dump(manifest),
-        dump(score_set),
-        dump(predictions),
-    )
 
 
 class JsonContract:
@@ -1700,7 +1653,6 @@ __all__ = [
     "loss_execution_attestation",
     "project_training_request",
     "project_training_request_json",
-    "read_native_results_v2",
     "replay_loaded_predictor_package",
     "replay_loaded_predictor_package_json",
     "run_cv_refit_in_process_with_training_losses",
@@ -1733,5 +1685,4 @@ __all__ = [
     "native_fold_hpo_state_from_package_json",
     "validate_training_request_json",
     "version",
-    "write_native_results_v2",
 ]

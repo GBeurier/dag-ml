@@ -26,7 +26,7 @@ use dag_ml_core::{
     ControllerManifest, ControllerRegistry, DagMlError as CoreDagMlError, ExecutionBundle,
     ExecutionPlan, ExternalDataPlanEnvelope, FoldSet, GraphSpec, HostControllerSpec,
     NamedSourceAlignmentRequest, ParameterProjection, PortablePredictorPackage,
-    PortableRefitPackageV3, PredictCohortConstructionRequest, Relations, SampleRelationSet, SelectionPolicy,
+    PortableRefitPackageV3, PredictCohortConstructionRequest, Relations, SelectionPolicy,
     StackingFoldSelectionRequest, StackingProducerSelectionRequest, TrainingContractProjection,
     TrainingOutcome, TrainingReplayOutcome, TrainingReplayRequest, TrainingRequest,
     EXTERNAL_DATA_PLAN_ENVELOPE_SCHEMA_VERSION_V2,
@@ -90,37 +90,6 @@ fn host_hpo_parallel_generated_views_supported() -> bool {
 #[pyfunction]
 fn contract_manifest_json() -> PyResult<String> {
     serde_json::to_string(&contract_manifest()).map_err(py_serde_error)
-}
-
-/// Read a native results V2 directory through the Rust-owned generic store.
-///
-/// The returned JSON preserves the manifest and authoritative ScoreSet, and
-/// materializes the queryable prediction projection. Artifact references remain
-/// metadata only; this function never resolves or deserializes them.
-#[pyfunction]
-fn read_native_results_v2_json(run_dir: &str) -> PyResult<String> {
-    let view = dag_ml_results::read_native_results(run_dir).map_err(py_native_results_error)?;
-    serde_json::to_string(&view).map_err(py_serde_error)
-}
-
-/// Write the generic V2 native-results payload through the Rust-owned store.
-///
-/// The caller supplies a final manifest, authoritative ScoreSet, and projected
-/// rows. Optional host artifacts stay outside this surface: their producer
-/// writes them before calling this function and their consumer authorizes them
-/// separately.
-#[pyfunction]
-fn write_native_results_v2_json(
-    run_dir: &str,
-    manifest_json: &str,
-    score_set_json: &str,
-    predictions_json: &str,
-) -> PyResult<()> {
-    let manifest = crate::strict_json_input(manifest_json).map_err(py_serde_error)?;
-    let score_set = crate::strict_json_input(score_set_json).map_err(py_serde_error)?;
-    let predictions = crate::strict_json_input(predictions_json).map_err(py_serde_error)?;
-    dag_ml_results::write_native_results(run_dir, manifest, score_set, predictions)
-        .map_err(py_native_results_error)
 }
 
 #[pyfunction]
@@ -719,7 +688,7 @@ fn validate_fold_set_json(json: &str) -> PyResult<()> {
 #[pyfunction]
 fn fold_set_fingerprint_json(json: &str) -> PyResult<String> {
     let fold_set = parse_and_validate::<FoldSet>(json, FoldSet::validate)?;
-    fold_set_fingerprint(&fold_set).map_err(py_core_error)
+    fold_set_fingerprint(&fold_set.into()).map_err(py_core_error)
 }
 
 #[pyfunction]
@@ -992,8 +961,6 @@ fn _dag_ml(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
         module
     )?)?;
     module.add_function(wrap_pyfunction!(contract_manifest_json, module)?)?;
-    module.add_function(wrap_pyfunction!(read_native_results_v2_json, module)?)?;
-    module.add_function(wrap_pyfunction!(write_native_results_v2_json, module)?)?;
     module.add_function(wrap_pyfunction!(validate_graph_json, module)?)?;
     module.add_function(wrap_pyfunction!(validate_campaign_json, module)?)?;
     module.add_function(wrap_pyfunction!(validate_controller_manifest_json, module)?)?;
@@ -1224,8 +1191,7 @@ fn contract_manifest() -> serde_json::Value {
             {"id": "native_fold_hpo_state", "version": 1},
             {"id": "training_replay_request", "version": 1},
             {"id": "training_replay_outcome", "version": dag_ml_core::TRAINING_REPLAY_OUTCOME_SCHEMA_VERSION},
-            {"id": "conformal_presentation", "version": 1},
-            {"id": "native_results", "version": 2}
+            {"id": "conformal_presentation", "version": 1}
         ],
         "capabilities": [
             "validate_json_contracts",
@@ -1247,9 +1213,7 @@ fn contract_manifest() -> serde_json::Value {
             "structured_error_descriptors",
             "build_conformal_presentation",
             "terminal_prediction_relation_authority",
-            "execute_cv_refit_terminal_predict",
-            "read_native_results_v2",
-            "write_native_results_v2"
+            "execute_cv_refit_terminal_predict"
         ],
         "shared": {
             "fold_set_fixture_fingerprint": SHARED_FOLD_SET_FINGERPRINT
@@ -1258,8 +1222,6 @@ fn contract_manifest() -> serde_json::Value {
             "version",
             "fold_local_target_domains_schema_version",
             "contract_manifest_json",
-            "read_native_results_v2_json",
-            "write_native_results_v2_json",
             "validate_graph_json",
             "validate_campaign_json",
             "validate_controller_manifest_json",
@@ -1390,16 +1352,8 @@ fn py_serde_error(error: serde_json::Error) -> PyErr {
     py_core_error(CoreDagMlError::Serialization(error))
 }
 
-fn py_native_results_error(error: dag_ml_results::NativeResultsError) -> PyErr {
-    match error {
-        dag_ml_results::NativeResultsError::Validation(message) => {
-            DagMlValidationError::new_err(message)
-        }
-        dag_ml_results::NativeResultsError::Io(error) => DagMlDataError::new_err(error.to_string()),
-    }
-}
-
-fn py_core_error(error: CoreDagMlError) -> PyErr {
+fn py_core_error(error: impl Into<CoreDagMlError>) -> PyErr {
+    let error = error.into();
     if let Some(interrupt) = in_process::take_python_interrupt(&error) {
         return interrupt;
     }
@@ -1826,8 +1780,6 @@ mod tests {
                 "execute_training_json",
                 "build_conformal_presentation_v1_json",
                 "run_cv_refit_predict_in_process",
-                "read_native_results_v2_json",
-                "write_native_results_v2_json",
                 "TrainingResult",
             ] {
                 assert!(
@@ -1849,14 +1801,6 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&serde_json::json!("contract_manifest_json")));
-        assert!(manifest["python_exports"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!("read_native_results_v2_json")));
-        assert!(manifest["python_exports"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!("write_native_results_v2_json")));
         assert!(manifest["python_exports"]
             .as_array()
             .unwrap()
@@ -1892,14 +1836,6 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&serde_json::json!("run_cv_refit_predict_in_process")));
-        assert!(manifest["capabilities"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!("read_native_results_v2")));
-        assert!(manifest["capabilities"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!("write_native_results_v2")));
         assert!(manifest["capabilities"]
             .as_array()
             .unwrap()

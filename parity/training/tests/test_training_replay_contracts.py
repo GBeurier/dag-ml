@@ -48,10 +48,10 @@ def test_base_pack_remains_byte_current() -> None:
     # Current W1 bytes and its 63 artifacts are pinned independently of D4.
     pack = load_json(BASE_PACK)
     assert _sha256(BASE_PACK) == (
-        "3bcd72bfdc13f46a1bd22c3b678e36f68d6f5072e1ccf632fa18a573d8216151"
+        "2dbcdc7fa1ca5e9e8b72901a8a4c4c71a47893f32b19938190cc0ef3a997dfe6"
     )
     assert pack["pack_checksum"] == (
-        "f8bc3779e859d03ddec6af5f89f1d01b8b3c6aa3a87ad4b4f8c92f42060914a8"
+        "945d653c2c1ac68039dd1d337705363bd9744f53540a63da721b4d39fa2af60d"
     )
     assert len(pack["artifacts"]) == 63
     assert all(

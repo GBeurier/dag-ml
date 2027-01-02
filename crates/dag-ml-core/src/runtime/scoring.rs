@@ -47,23 +47,12 @@ const CLASS_METRICS: &[RegressionMetricKind] = &[
     RegressionMetricKind::F1,
 ];
 
-fn unit_score_metrics(spec: &GlobalOofAggregationSpec) -> Vec<RegressionMetricKind> {
-    if spec.class_labels.is_some() {
-        with_further(CLASS_METRICS, &spec.further_metrics)
-    } else {
-        with_further(SCORE_METRICS, &spec.further_metrics)
-    }
-}
-
-/// The metrics of a report, with those that select and that every run does not store.
-fn with_further(
-    stored: &[RegressionMetricKind],
-    further: &BTreeSet<RegressionMetricKind>,
-) -> Vec<RegressionMetricKind> {
-    let classes = !stored[0].is_regression();
-    let further = further.iter().copied();
-    let further = further.filter(|metric| !(classes && metric.is_regression()));
-    stored.iter().copied().chain(further).collect()
+fn unit_scoring(spec: &GlobalOofAggregationSpec) -> Scoring {
+    let stored = match spec.class_labels {
+        Some(_) => CLASS_METRICS,
+        None => SCORE_METRICS,
+    };
+    spec.further.after(stored)
 }
 
 type OutputKinds = BTreeMap<(NodeId, Option<String>), crate::training::PredictionKind>;
@@ -77,15 +66,16 @@ pub(crate) struct TrainingScoreKinds {
     pub(crate) ranking: BTreeSet<(NodeId, String)>,
     /// The graph declares a regression: an output without its own kind is a quantity.
     pub(crate) regression: bool,
-    /// The metric of the selection or of a search, when every run does not store its score.
-    pub(crate) further: BTreeSet<RegressionMetricKind>,
+    /// What ranks the models of this run or of a search, when every run does not store its score,
+    /// with the scales that it needs.
+    pub(crate) further: Scoring,
 }
 
 impl RunContext {
     /// The mean over the folds of the validation scores of `target`.
     pub(crate) fn mean_of_folds(
         &self,
-        metric: RegressionMetricKind,
+        metric: &str,
         target: super::ScoreTarget<'_>,
     ) -> Option<f64> {
         let reports = self.score_collector.iter().filter(|report| {
@@ -100,23 +90,71 @@ impl RunContext {
                     .as_ref()
                     .is_some_and(|fold| !matches!(fold.as_str(), "avg" | "w_avg" | "macro"))
         });
-        let scores = reports.map(|report| report.metrics.get(metric.name()).copied());
+        let scores = reports.map(|report| report.metrics.get(metric).copied());
         let scores = scores.collect::<Option<Vec<_>>>()?;
         (!scores.is_empty()).then(|| scores.iter().sum::<f64>() / scores.len() as f64)
     }
 }
 
 impl TrainingScoreKinds {
-    /// Score each report by this metric too.
-    pub(crate) fn selecting(mut self, metric: Option<RegressionMetricKind>) -> Self {
-        let further = metric.filter(|metric| !metric.is_always_scored());
-        self.further.extend(further);
+    /// Score each report by this criterion too.
+    pub(crate) fn selecting(mut self, criterion: &Criterion) -> Self {
+        let stored = criterion.native();
+        if !stored.is_some_and(RegressionMetricKind::is_always_scored) {
+            self.further.add(criterion);
+        }
         self
     }
 
-    /// Score each report by these metrics too.
-    pub(crate) fn selecting_all(self, metrics: impl Iterator<Item = RegressionMetricKind>) -> Self {
-        metrics.fold(self, |kinds, metric| kinds.selecting(Some(metric)))
+    /// Read the scales of `rmse_scaled`, when a criterion needs them, once for every candidate:
+    /// the spread of the targets over the training samples of `plan`. With one fold, these are
+    /// its training rows.
+    pub(crate) fn measure_scales(
+        &mut self,
+        plan: &ExecutionPlan,
+        provider: &dyn RuntimeDataProvider,
+    ) -> Result<()> {
+        let metric = RegressionMetricKind::RmseScaled;
+        if !self.further.metrics.contains(&metric) {
+            return Ok(());
+        }
+        let refuse = |place: &str, reason| {
+            Err(DagMlError::RuntimeValidation(crate::metrics::no_choice(
+                metric.name(),
+                place,
+                Some(reason),
+            )))
+        };
+        let samples = match plan.fold_set.as_ref() {
+            Some(set) => match set.folds.as_slice() {
+                [fold] => fold.train_sample_ids.as_slice(),
+                _ => set.sample_ids.as_slice(),
+            },
+            None => &[],
+        };
+        let bindings = plan
+            .node_plans
+            .values()
+            .flat_map(|node| &node.data_bindings);
+        let mut targets = None;
+        for binding in bindings {
+            targets = provider.training_targets(binding, samples)?;
+            if targets.is_some() {
+                break;
+            }
+        }
+        let Some(targets) = targets else {
+            let reason = "the data provider gives no measured value of the training rows";
+            return refuse("", reason);
+        };
+        let (width, mask) = (targets.names.len(), targets.mask.as_deref());
+        let scales = crate::metrics::target_scales(&targets.values, mask, width);
+        if let Some(constant) = scales.iter().position(|scale| *scale == 0.0) {
+            let place = format!(" for the target `{}`", targets.names[constant]);
+            return refuse(&place, crate::metrics::reason::NO_SCALE);
+        }
+        self.further.scales = Some(scales.into());
+        Ok(())
     }
 
     /// What the output of a report predicts, when the graph says it.
@@ -128,11 +166,6 @@ impl TrainingScoreKinds {
         let quantity = crate::training::PredictionKind::RegressionPoint;
         let own = self.outputs.get(&port).copied();
         own.or(self.regression.then_some(quantity))
-    }
-
-    /// The scores of a search by `metric`.
-    pub(crate) fn searching(metric: RegressionMetricKind) -> Self {
-        Self::default().selecting(Some(metric))
     }
 
     /// Binary targets are an explicit statement about the meaning of the
@@ -185,11 +218,12 @@ impl TrainingScoreKinds {
                     .into(),
             ));
         }
-        if let Some(metric) = self.further.first() {
+        let native = self.further.metrics.iter().map(|metric| metric.name());
+        let host = self.further.host.iter().map(|metric| metric.name());
+        if let Some(metric) = native.chain(host).next() {
             return Err(DagMlError::RuntimeValidation(format!(
                 "a classification with several targets is ranked by `balanced_accuracy`, \
-                 `accuracy` or `f1`, and not by `{}`",
-                metric.name()
+                 `accuracy` or `f1`, and not by `{metric}`"
             )));
         }
         self.binary_targets = Some(node.id.clone());
@@ -233,26 +267,23 @@ impl<'a> ScoreMetrics<'a> {
         self,
         node: &NodeId,
         port: &Option<String>,
-    ) -> (
-        Vec<RegressionMetricKind>,
-        Option<crate::training::PredictionKind>,
-    ) {
+    ) -> (Scoring, Option<crate::training::PredictionKind>) {
         use crate::training::PredictionKind;
         match self {
-            Self::Requested(metrics) => (metrics.to_vec(), None),
+            Self::Requested(metrics) => (metrics.into(), None),
             Self::Typed(kinds) => {
                 let kind = if self.binary_targets(node) {
                     Some(PredictionKind::ClassLabel)
                 } else {
                     kinds.outputs.get(&(node.clone(), port.clone())).copied()
                 };
-                let metrics = match kind {
-                    Some(PredictionKind::ClassLabel) => with_further(CLASS_METRICS, &kinds.further),
+                let stored = match kind {
+                    Some(PredictionKind::ClassLabel) => CLASS_METRICS,
                     // Numerical calculation reports stay generic until retention.
                     // Class IDs are nominal and cannot be scored as magnitudes.
-                    _ => with_further(SCORE_METRICS, &kinds.further),
+                    _ => SCORE_METRICS,
                 };
-                (metrics, kind)
+                (kinds.further.after(stored), kind)
             }
         }
     }
@@ -340,20 +371,12 @@ pub(crate) fn retain_metric_families(
         ) {
             continue;
         }
-        report.metrics.retain(|name, _| {
-            let base = name.split(':').next().expect("metric name has a base");
-            let ranks = kinds
-                .ranking
-                .contains(&(report.producer_node.clone(), base.to_string()));
-            ranks
-                || RegressionMetricKind::from_name(base).is_none_or(|metric| {
-                    RegressionMetricKind::resolve_for_prediction_kind(
-                        base,
-                        metric.objective(),
-                        kind,
-                    )
-                    .is_ok()
-                })
+        let node = report.producer_node.clone();
+        let classes = kind == crate::training::PredictionKind::ClassLabel;
+        report.retain_metrics(|name| {
+            kinds.ranking.contains(&(node.clone(), name.to_string()))
+                || RegressionMetricKind::from_name(name)
+                    .is_none_or(|metric| metric.is_regression() != classes)
         });
     }
 }
@@ -457,7 +480,7 @@ pub(crate) fn global_oof_aggregation_specs(
             node_id.clone(),
             GlobalOofAggregationSpec {
                 class_labels: experimental_units(plan)?.and_then(|units| units.class_labels()),
-                further_metrics: BTreeSet::new(),
+                further: Scoring::default(),
                 policy: policy.clone(),
                 relations,
             },
@@ -546,14 +569,16 @@ pub(crate) fn apply_global_oof_aggregation(
             crate::metrics::score_independent_unit_block(
                 &scored.predictions,
                 &scored.y_true,
-                &unit_score_metrics(spec),
+                &unit_scoring(spec),
                 key,
             )?
         } else {
-            score_regression_aggregated_block(
+            crate::metrics::score_aggregate_block(
                 &scored.predictions,
                 &scored.y_true,
-                &with_further(SCORE_METRICS, &spec.further_metrics),
+                &spec.further.after(SCORE_METRICS),
+                false,
+                None,
             )?
         };
         outcome.reports.push(report);
@@ -565,11 +590,11 @@ pub(crate) fn apply_global_oof_aggregation(
 }
 
 /// The score of the rows of `average` that are not in `left`, by independent unit when `units`
-/// are given.
+/// are given. These have their own `scoring`.
 pub(crate) fn score_without_rows(
     average: &OofAverageBlock,
     left: &BTreeSet<SampleId>,
-    metric: RegressionMetricKind,
+    scoring: &Scoring,
     binary: bool,
     units: Option<&BTreeMap<NodeId, GlobalOofAggregationSpec>>,
 ) -> Result<RegressionMetricReport> {
@@ -603,7 +628,7 @@ pub(crate) fn score_without_rows(
             DagMlError::OofValidation(format!("the independent units of `{node}` have no score"))
         });
     }
-    crate::metrics::score_average_block(&average, &[metric], binary)
+    crate::metrics::score_average_block(&average, scoring, binary)
 }
 
 /// Reduce one sample-keyed prediction block and its sample-keyed ground truth
@@ -889,25 +914,29 @@ pub(crate) fn apply_result_scoring(
                     block.producer_node
                 )));
             }
-            let (metrics, _) = scoring.for_output(&block.producer_node, &block.producer_port);
+            let (asked, _) = scoring.for_output(&block.producer_node, &block.producer_port);
             let mut report = if scoring.binary_targets(&block.producer_node) {
                 if !probability_blocks.is_empty() || result.lineage.target_domain.is_some() {
                     return Err(DagMlError::RuntimeValidation("binary indicators require hard decisions without a probability or learned label axis".into()));
                 }
-                crate::metrics::score_sample_block(block, targets, &metrics, true, None)?
+                crate::metrics::score_sample_block(block, targets, &asked, true, None)?
             } else if let Some(probabilities) = probability_blocks.first() {
-                score_prediction_with_class_probabilities(block, probabilities, targets, &metrics)?
+                crate::metrics::score_with_class_probabilities(
+                    block,
+                    probabilities,
+                    targets,
+                    &asked,
+                )?
             } else {
-                score_regression_prediction_block(block, targets, &metrics)?
+                crate::metrics::score_sample_block(block, targets, &asked, false, None)?
             };
             report.variant_id = result.lineage.variant_id.clone();
             report.target_domain = result.lineage.target_domain.clone();
             if report.target_domain.is_some() {
-                report.metrics.retain(|name, _| {
-                    matches!(name.as_str(), "accuracy" | "balanced_accuracy" | "f1")
-                });
+                let decision = |name: &str| matches!(name, "accuracy" | "balanced_accuracy" | "f1");
+                report.metrics.retain(|name, _| decision(name));
+                report.undefined_metrics.retain(|name, _| decision(name));
             }
-            report.withhold_undefined_fold_r2(targets);
             collector.push(report);
             // Retain y_true (tagged with its variant/fold/partition) so the OOF average can be
             // scored later, per-variant.
@@ -951,21 +980,21 @@ pub(crate) fn apply_result_scoring(
                     )));
                 }
             }
-            let (metrics, _) = scoring.for_output(&block.producer_node, &block.producer_port);
+            let (asked, _) = scoring.for_output(&block.producer_node, &block.producer_port);
             if scoring.binary_targets(&block.producer_node) {
                 return Err(DagMlError::RuntimeValidation(
                     "binary indicator scoring requires sample-level observations".into(),
                 ));
             }
-            let mut report = score_regression_aggregated_block(block, targets, &metrics)?;
+            let mut report =
+                crate::metrics::score_aggregate_block(block, targets, &asked, false, None)?;
             report.variant_id = result.lineage.variant_id.clone();
             report.target_domain = result.lineage.target_domain.clone();
             if report.target_domain.is_some() {
-                report.metrics.retain(|name, _| {
-                    matches!(name.as_str(), "accuracy" | "balanced_accuracy" | "f1")
-                });
+                let decision = |name: &str| matches!(name, "accuracy" | "balanced_accuracy" | "f1");
+                report.metrics.retain(|name, _| decision(name));
+                report.undefined_metrics.retain(|name, _| decision(name));
             }
-            report.withhold_undefined_fold_r2(targets);
             collector.push(report);
         }
     }
@@ -1019,8 +1048,7 @@ pub(crate) fn ranking_metrics(plan: &ExecutionPlan, producer: &NodeId) -> BTreeS
 
 /// Add the scores that a stack ranks by to the validation reports of one model. The report of a
 /// classifier holds class metrics only: numeric errors are then those of its class numbers, and
-/// probability metrics need its distributions. A score that is undefined in a fold stays absent,
-/// and the selection then refuses the metric.
+/// probability metrics need its distributions.
 pub(crate) fn add_ranking_scores(
     plan: &ExecutionPlan,
     result: &NodeResult,
@@ -1043,6 +1071,7 @@ pub(crate) fn add_ranking_scores(
         let numeric = metrics
             .iter()
             .filter(|metric| !report.metrics.contains_key(**metric))
+            .filter(|metric| !report.undefined_metrics.contains_key(**metric))
             .filter_map(|metric| RegressionMetricKind::from_name(metric))
             .filter(|metric| !metric.needs_probabilities())
             .collect::<Vec<_>>();
@@ -1058,10 +1087,9 @@ pub(crate) fn add_ranking_scores(
                 .iter()
                 .find(|targets| sample_targets_match_block(block, targets))
             {
-                report
-                    .metrics
-                    .extend(score_regression_prediction_block(block, targets, &numeric)?.metrics);
-                report.withhold_undefined_fold_r2(targets);
+                let scored = score_regression_prediction_block(block, targets, &numeric)?;
+                report.metrics.extend(scored.metrics);
+                report.undefined_metrics.extend(scored.undefined_metrics);
             }
         }
         let attested = result
@@ -1108,18 +1136,40 @@ pub(crate) fn add_ranking_scores(
                 }
             }
         }
-        let rows = sample_ids
+        // A row without a target block leaves the distributions without a score.
+        let labels = sample_ids
             .iter()
-            .zip(values)
-            .filter_map(|(sample, row)| match observed.get(sample) {
-                None => Some(None),
-                Some(label) => label.map(|label| Some((row, label))),
-            })
-            .collect::<Option<Vec<_>>>()
-            .unwrap_or_default();
-        for metric in &metrics {
-            if let Some(score) = crate::metrics::probability_score(metric, &class_labels, &rows) {
-                report.metrics.insert((*metric).to_string(), score);
+            .map(|sample| observed.get(sample).copied());
+        let Some(labels) = labels.collect::<Option<Vec<Option<f64>>>>() else {
+            continue;
+        };
+        let rows = ScoredRows {
+            truth: &labels
+                .iter()
+                .map(|label| label.unwrap_or(0.0))
+                .collect::<Vec<_>>(),
+            mask: Some(&labels.iter().map(Option::is_some).collect::<Vec<_>>()),
+            predicted: &[],
+            width: 1,
+            class_labels: Some(&class_labels),
+            probabilities: values.values(),
+            scales: None,
+        };
+        let asked = metrics
+            .iter()
+            .copied()
+            .filter_map(RegressionMetricKind::from_name);
+        for metric in asked.filter(|metric| metric.needs_probabilities()) {
+            let name = metric.name().to_string();
+            match rows.score(metric, None) {
+                Ok(score) => {
+                    report.undefined_metrics.remove(&name);
+                    report.metrics.insert(name, score);
+                }
+                Err(Undefined(reason)) => {
+                    report.metrics.remove(&name);
+                    report.undefined_metrics.insert(name, reason);
+                }
             }
         }
     }
@@ -1524,7 +1574,7 @@ mod global_oof_tests {
             NodeId::new("model:classifier").unwrap(),
             GlobalOofAggregationSpec {
                 class_labels: None,
-                further_metrics: BTreeSet::new(),
+                further: Scoring::default(),
                 policy: AggregationPolicy {
                     aggregation_level: PredictionLevel::Target,
                     method: AggregationMethod::Vote,
@@ -1560,7 +1610,7 @@ mod global_oof_tests {
             NodeId::new("model:classifier").unwrap(),
             GlobalOofAggregationSpec {
                 class_labels: None,
-                further_metrics: BTreeSet::new(),
+                further: Scoring::default(),
                 policy: AggregationPolicy {
                     aggregation_level: PredictionLevel::Target,
                     method: AggregationMethod::Vote,
@@ -1630,11 +1680,10 @@ pub(crate) fn apply_independent_unit_scope_reports(
         let mut report = crate::metrics::score_independent_unit_block(
             &scored.predictions,
             &scored.y_true,
-            &unit_score_metrics(spec),
+            &unit_scoring(spec),
             key,
         )?;
         report.variant_id = record.variant_id.clone();
-        report.withhold_undefined_fold_r2(&scored.y_true);
         outcome.reports.push(report);
     }
     Ok(outcome)
@@ -1725,7 +1774,7 @@ mod independent_unit_score_tests {
                 node,
                 GlobalOofAggregationSpec {
                     class_labels: classification.then_some(vec![0.0, 1.0]),
-                    further_metrics: BTreeSet::new(),
+                    further: Scoring::default(),
                     policy,
                     relations,
                 },

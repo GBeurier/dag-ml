@@ -83,52 +83,37 @@ pub fn score_regression_prediction_block_with_profile(
                 })
         })
         .collect::<Result<Vec<_>>>()?;
-    let n = actual.len();
-    let mut total = 0.0;
-    for value in &actual {
-        total += value;
-    }
-    let mean = total / n as f64;
-    let mut sse = 0.0;
-    let mut sst = 0.0;
-    let mut residual_sum = 0.0;
-    for (row, value) in predictions.values.iter().zip(&actual) {
-        let residual = row[0] - value;
-        sse += residual * residual;
-        let centered = value - mean;
-        sst += centered * centered;
-        residual_sum += residual;
-    }
-    if !mean.is_finite() || !sse.is_finite() || !sst.is_finite() {
-        return Err(DagMlError::OofValidation(
-            "population report moments are not finite".into(),
-        ));
-    }
-    let rmse = (sse / n as f64).sqrt();
-    let mut sorted = actual;
-    sorted.sort_by(f64::total_cmp);
-    let quantile = |q: f64| {
-        let pos = (n - 1) as f64 * q;
-        let lo = pos.floor() as usize;
-        let hi = pos.ceil() as usize;
-        sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo as f64)
+    let rows = ScoredRows {
+        truth: &actual,
+        mask: None,
+        predicted: predictions.values.values(),
+        width: 1,
+        class_labels: None,
+        probabilities: &[],
+        scales: None,
     };
-    let mut metrics = BTreeMap::from([
-        ("rmse".to_string(), rmse),
-        ("bias".to_string(), residual_sum / n as f64),
-    ]);
-    let mut undefined_metrics = BTreeMap::new();
-    if sst > 0.0 {
-        metrics.insert("r2".into(), 1.0 - sse / sst);
-    } else {
-        undefined_metrics.insert("r2".into(), "constant_target".into());
-    }
-    if rmse > 0.0 {
-        metrics.insert("rpd".into(), (sst / n as f64).sqrt() / rmse);
-        metrics.insert("rpiq".into(), (quantile(0.75) - quantile(0.25)) / rmse);
-    } else {
-        undefined_metrics.insert("rpd".into(), "zero_rmse".into());
-        undefined_metrics.insert("rpiq".into(), "zero_rmse".into());
+    let (mut metrics, mut undefined_metrics) = (BTreeMap::new(), BTreeMap::new());
+    // The `rpd` of this profile divides by the RMSE, as `rpd_rmse` of the runs.
+    for (name, metric, code) in [
+        ("rmse", RegressionMetricKind::Rmse, None),
+        ("bias", RegressionMetricKind::Bias, None),
+        ("r2", RegressionMetricKind::R2, Some("constant_target")),
+        ("rpd", RegressionMetricKind::RpdRmse, Some("zero_rmse")),
+        ("rpiq", RegressionMetricKind::Rpiq, Some("zero_rmse")),
+    ] {
+        match (rows.score(metric, None), code) {
+            (Ok(score), _) => {
+                metrics.insert(name.to_string(), score);
+            }
+            (Err(Undefined(reason)), Some(code)) if reason != reason::TOO_LARGE => {
+                undefined_metrics.insert(name.into(), code.into());
+            }
+            _ => {
+                return Err(DagMlError::OofValidation(
+                    "population report moments are not finite".into(),
+                ))
+            }
+        }
     }
     let report = RegressionMetricReport {
         target_domain: None,
@@ -141,7 +126,7 @@ pub fn score_regression_prediction_block_with_profile(
         partition: predictions.partition.clone(),
         fold_id: predictions.fold_id.clone(),
         level: PredictionLevel::Sample,
-        row_count: n,
+        row_count: actual.len(),
         target_width: 1,
         target_names: if predictions.target_names.is_empty() {
             targets.target_names.clone()
@@ -341,14 +326,11 @@ mod tests {
             back.validate().unwrap();
             assert_eq!(set, back);
         }
-        // Existing built-in constant-target R² remains 1 for a perfect fit.
+        // Equal measured values have no R², also for exact predictions.
         let (block, truth) = blocks(&[2.0, 2.0], &[2.0, 2.0]);
-        assert_eq!(
-            score_regression_prediction_block(&block, &truth, &[RegressionMetricKind::R2])
-                .unwrap()
-                .metrics["r2"],
-            1.0
-        );
+        let report =
+            score_regression_prediction_block(&block, &truth, &[RegressionMetricKind::R2]).unwrap();
+        assert!(report.metrics.is_empty() && report.undefined_metrics.contains_key("r2"));
     }
 
     #[test]
@@ -419,9 +401,6 @@ mod tests {
         .unwrap();
         let mut invalid = report.clone();
         invalid.metrics.insert("rpd".into(), 0.0);
-        assert!(invalid.validate().is_err());
-        let mut invalid = report.clone();
-        invalid.metric_profile = None;
         assert!(invalid.validate().is_err());
         let mut invalid = report.clone();
         invalid.metric_profile = Some("unknown.v1".into());

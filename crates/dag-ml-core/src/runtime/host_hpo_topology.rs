@@ -443,9 +443,9 @@ mod tests {
         );
         assert!(request.validate_parallel_execution(2).is_err());
         request.optimizer_descriptor = valid;
-        request.metric = RegressionMetricKind::Accuracy;
+        request.metric = "accuracy".into();
         assert!(request.validate_parallel_execution(2).is_err());
-        request.metric = RegressionMetricKind::Rmse;
+        request.metric = "rmse".into();
         request.progressive_pruning = true;
         assert!(request.validate_parallel_execution(2).is_err());
     }

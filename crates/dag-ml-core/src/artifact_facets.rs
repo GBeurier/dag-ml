@@ -2030,6 +2030,44 @@ pub fn build_training_proofs(
     Ok(export)
 }
 
+/// A predictor package alone, as a file holds it: its recipe, its fitted states and no run.
+pub fn build_model_artifact_facets(
+    package: &PortablePredictorPackage,
+) -> FacetResult<ArtifactFacetExport> {
+    package.validate()?;
+    let mut export = ArtifactFacetExport::new();
+    let raw = &package.execution_bundle.raw_artifact_payloads;
+    let model = owner_object(
+        FACET_PREDICTOR_PACKAGE,
+        package.schema_version,
+        package,
+        raw,
+    )?;
+    let graph = companion(
+        FACET_GRAPH_SPEC,
+        1,
+        FACET_GRAPH_SPEC_PROFILE,
+        &package.template.graph,
+        OwnerPayload::Graph,
+    )?;
+    export.add(
+        "recipe",
+        ArtifactFacetKind::Recipe,
+        graph,
+        Some("dagml/recipe.json"),
+    )?;
+    export.add(
+        "model",
+        ArtifactFacetKind::Model,
+        model,
+        Some("dagml/model.json"),
+    )?;
+    export.add_raw_members("model", raw)?;
+    export.link(ArtifactFacetRelation::RecipeOf, "recipe", "model");
+    export.validate()?;
+    Ok(export)
+}
+
 /// No CV parent or independent score is invented for an initial full refit.
 pub fn build_initial_refit_artifact_facets(
     package: &InitialFullRefitPackage,
@@ -2455,18 +2493,18 @@ pub struct FacetCalibrationView<'a> {
     pub calibration_fingerprint: &'a str,
     pub pre_conformal_outcome_fingerprint: &'a str,
     pub bundle_reference: &'a crate::ConformalCalibrationRef,
+    /// The replay that calibrated. A package without samples names it and does not hold it.
     pub calibration_replay_outcome_fingerprint: &'a str,
 }
 
 pub fn facet_calibration_view(
     proof: &ValidatedOwnerArtifact,
 ) -> FacetResult<Option<FacetCalibrationView<'_>>> {
-    let (calibration, replay, reference) = match &proof.payload {
+    let (calibration, reference) = match &proof.payload {
         OwnerPayload::Outcome(outcome) => {
             outcome.validate()?;
             (
                 &outcome.conformal_calibration,
-                &outcome.conformal_calibration_replay,
                 &outcome.execution_bundle.conformal_calibration,
             )
         }
@@ -2474,15 +2512,14 @@ pub fn facet_calibration_view(
             package.validate()?;
             (
                 &package.conformal_calibration,
-                &package.conformal_calibration_replay,
                 &package.execution_bundle.conformal_calibration,
             )
         }
         _ => return Err(unsupported_payload(proof.content_type.id.clone())),
     };
-    match (calibration, replay, reference) {
-        (None, None, None) => Ok(None),
-        (Some(calibration), Some(replay), Some(reference)) => Ok(Some(FacetCalibrationView {
+    match (calibration, reference) {
+        (None, None) => Ok(None),
+        (Some(calibration), Some(reference)) => Ok(Some(FacetCalibrationView {
             binding_id: &calibration.binding_id,
             target_names: &calibration.target_names,
             calibration_fingerprint: &calibration.calibration_fingerprint,
@@ -2490,7 +2527,9 @@ pub fn facet_calibration_view(
                 .context
                 .source_training_outcome_fingerprint,
             bundle_reference: reference,
-            calibration_replay_outcome_fingerprint: &replay.outcome_fingerprint,
+            calibration_replay_outcome_fingerprint: &calibration
+                .context
+                .calibration_replay_outcome_fingerprint,
         })),
         _ => Err(mismatch("incomplete owner calibration closure")),
     }

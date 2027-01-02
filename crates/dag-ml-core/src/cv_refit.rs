@@ -1,4 +1,5 @@
 //! In-process CV, variant selection, refit and prediction frames for host bindings.
+use crate::selection::{MetricObjective, SelectionMetric};
 use crate::{
     build_execution_plan, compile_operator_variant_models,
     compile_pipeline_dsl_with_generation_and_controller_registry, enumerate_operator_variants,
@@ -144,8 +145,8 @@ struct FitCv {
     context: RunContext,
     results: Vec<NodeResult>,
     group: CandidateGroup,
-    /// Its score in each criterion after the first one.
-    scores: Vec<f64>,
+    /// Its score in each criterion, or nothing when this one is undefined.
+    scores: Vec<Option<f64>>,
 }
 
 /// How a refit ranks the variants of a cross-validation.
@@ -159,12 +160,12 @@ pub enum RefitRanking {
 }
 
 /// Refit the `top_k` best variants of one ranking.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RefitCriterion {
     pub top_k: usize,
     pub ranking: RefitRanking,
     /// Absent: the metric that selects.
-    pub metric: Option<RegressionMetricKind>,
+    pub metric: Option<SelectionMetric>,
 }
 
 impl RefitCriterion {
@@ -178,10 +179,46 @@ impl RefitCriterion {
     }
 
     /// Whether it ranks as the selection by `metric` does.
-    pub(crate) fn follows(&self, metric: RegressionMetricKind) -> bool {
-        self.ranking == RefitRanking::Pooled && self.metric.is_none_or(|own| own == metric)
+    pub(crate) fn follows(&self, metric: &SelectionMetric) -> bool {
+        self.ranking == RefitRanking::Pooled && self.metric.as_ref().is_none_or(|own| own == metric)
+    }
+
+    /// Its metric, when `metric` selects.
+    pub(crate) fn ranks_by<'a>(&'a self, metric: &'a SelectionMetric) -> &'a SelectionMetric {
+        self.metric.as_ref().unwrap_or(metric)
+    }
+
+    /// The score that it compares, as in `cv.rmse`.
+    pub(crate) fn score_name(&self, metric: &SelectionMetric) -> String {
+        let basis = match self.ranking {
+            RefitRanking::Pooled => "cv",
+            RefitRanking::FoldMean => "cv_mean",
+        };
+        format!("{basis}.{}", self.ranks_by(metric).name)
     }
 }
+
+/// Order the candidates of a criterion: one without a score comes after the others.
+fn compare_defined(
+    objective: MetricObjective,
+    left: Option<f64>,
+    right: Option<f64>,
+) -> std::cmp::Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => crate::selection::compare_score_values(objective, left, right),
+        _ => left.is_none().cmp(&right.is_none()),
+    }
+}
+
+/// A candidate to refit, and the score that chose it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ChosenRefit {
+    pub(crate) candidate_id: String,
+    pub(crate) selected_by: String,
+}
+
+/// Why [`ChosenRefit`] keeps a candidate that no criterion has among its best ones.
+const EACH_MODEL: &str = "each model";
 
 /// What the scores of a candidate can be compared with.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -207,7 +244,7 @@ pub(crate) struct RetainedCv {
     group: CandidateGroup,
     /// Equal scores keep the order in which candidates arrive.
     declaration_order: bool,
-    fits: Vec<((String, f64), Box<FitCv>)>,
+    fits: Vec<(String, Box<FitCv>)>,
     unscored_default: Option<Box<FitCv>>,
     /// Controller calls of every candidate, in execution order.
     node_timings: Vec<crate::NodeTiming>,
@@ -235,45 +272,62 @@ impl RetainedCv {
         self
     }
 
-    /// The candidates to refit, the best one of the first criterion first. `ranked` tells
-    /// whether the selection compared a candidate.
+    /// The candidates to refit, the best one of the first criterion first, each with the first
+    /// criterion that chose it. `ranked` tells whether the selection compared a candidate. A
+    /// criterion that is undefined for all of them is an error.
     pub(crate) fn chosen(
         &self,
-        metric: RegressionMetricKind,
+        metric: &SelectionMetric,
         ranked: impl Fn(&str) -> bool,
-    ) -> Vec<String> {
-        let compared = |place: &usize| ranked(&self.fits[*place].0 .0);
-        let places = (0..self.fits.len()).filter(compared).collect::<Vec<_>>();
-        let first = places.iter().enumerate();
-        let first =
-            first.filter(|(rank, place)| *rank < self.limit || self.leads_its_model(**place));
-        let mut chosen = first.map(|(_, place)| *place).collect::<Vec<_>>();
-        for place in (1..self.criteria.len()).flat_map(|at| self.best_of(at, metric, &places)) {
-            if !chosen.contains(&place) {
-                chosen.push(place);
+    ) -> crate::Result<Vec<ChosenRefit>> {
+        let places = (0..self.fits.len()).filter(|place| ranked(&self.fits[*place].0));
+        let places = places.collect::<Vec<_>>();
+        let first = RefitCriterion::best(1);
+        let first = self.criteria.first().unwrap_or(&first);
+        let mut chosen: Vec<(usize, String)> = Vec::new();
+        for (rank, place) in places.iter().enumerate() {
+            let defined = self.fits[*place].1.scores[0].is_some();
+            if defined && rank < self.limit {
+                chosen.push((*place, first.score_name(metric)));
+            } else if self.leads_its_model(*place) {
+                chosen.push((*place, EACH_MODEL.into()));
             }
         }
-        chosen
-            .into_iter()
-            .map(|place| self.fits[place].0 .0.clone())
-            .collect()
+        for (at, criterion) in self.criteria.iter().enumerate() {
+            let best = self.best_of(at, metric, &places);
+            if best.is_empty() && !places.is_empty() {
+                let name = &criterion.ranks_by(metric).name;
+                let place = " for any pipeline that `refit` can keep";
+                return Err(DagMlError::RuntimeValidation(crate::metrics::no_choice(
+                    name, place, None,
+                )));
+            }
+            for place in best.into_iter().filter(|_| at > 0) {
+                if !chosen.iter().any(|(known, _)| *known == place) {
+                    chosen.push((place, criterion.score_name(metric)));
+                }
+            }
+        }
+        let chosen = chosen.into_iter().map(|(place, selected_by)| ChosenRefit {
+            candidate_id: self.fits[place].0.clone(),
+            selected_by,
+        });
+        Ok(chosen.collect())
     }
 
-    /// The places of the best contexts of the criterion `at`, after the first one.
-    fn best_of(&self, at: usize, metric: RegressionMetricKind, places: &[usize]) -> Vec<usize> {
-        let criterion = self.criteria[at];
-        let objective = criterion.metric.unwrap_or(metric).objective();
-        let mut places = places.to_vec();
+    /// The places of the best contexts of the criterion `at`, among those that have its score.
+    fn best_of(&self, at: usize, metric: &SelectionMetric, places: &[usize]) -> Vec<usize> {
+        let criterion = &self.criteria[at];
+        let objective = criterion.ranks_by(metric).objective;
+        let fit = |place: usize| &self.fits[place].1;
+        let places = places.iter().copied();
+        let mut places = places
+            .filter(|place| fit(*place).scores[at].is_some())
+            .collect::<Vec<_>>();
         places.sort_by(|left, right| {
-            let (left, right) = (&self.fits[*left].1, &self.fits[*right].1);
+            let (left, right) = (fit(*left), fit(*right));
             let groups = left.group.left_out.cmp(&right.group.left_out);
-            groups.then_with(|| {
-                crate::selection::compare_score_values(
-                    objective,
-                    left.scores[at - 1],
-                    right.scores[at - 1],
-                )
-            })
+            groups.then_with(|| compare_defined(objective, left.scores[at], right.scores[at]))
         });
         places.truncate(criterion.top_k);
         places
@@ -318,15 +372,21 @@ impl RetainedCv {
         Ok((fit.context, fit.results))
     }
 
+    /// The calls of a candidate, ranked or not.
+    pub(crate) fn record_calls(&mut self, calls: &[crate::NodeTiming]) {
+        self.node_timings.extend_from_slice(calls);
+    }
+
+    /// Keep a candidate when it can still be one of the chosen ones. Nothing ranks a run without
+    /// scores: its first context stays.
     pub(crate) fn consider(
         &mut self,
         candidate: Option<&CandidateScore>,
-        metric: RegressionMetricKind,
+        metric: &SelectionMetric,
         target: Option<crate::runtime::ScoreTarget<'_>>,
         context: RunContext,
         mut results: Vec<NodeResult>,
-    ) -> crate::Result<()> {
-        self.node_timings.extend_from_slice(context.node_timings());
+    ) {
         let Some(candidate) = candidate else {
             if self.unscored_default.is_none() && self.fits.is_empty() {
                 self.unscored_default = Some(Box::new(FitCv {
@@ -336,35 +396,35 @@ impl RetainedCv {
                     scores: Vec::new(),
                 }));
             }
-            return Ok(());
+            return;
         };
         let score = |criterion: &RefitCriterion| {
-            let metric = criterion.metric.unwrap_or(metric);
+            let name = &criterion.ranks_by(metric).name;
             match criterion.ranking {
-                RefitRanking::Pooled => candidate.metrics.get(metric.name()).copied(),
+                RefitRanking::Pooled => candidate.metrics.get(name).copied(),
                 RefitRanking::FoldMean => {
-                    target.and_then(|target| context.mean_of_folds(metric, target))
+                    target.and_then(|target| context.mean_of_folds(name, target))
                 }
             }
             .filter(|score| score.is_finite())
-            .ok_or_else(|| {
-                let name = metric.name();
-                DagMlError::RuntimeValidation(format!("missing selection metric `{name}`"))
-            })
         };
-        let first = self.criteria.first().copied();
-        let first = first.unwrap_or(RefitCriterion::best(1));
-        let objective = first.metric.unwrap_or(metric).objective();
-        let others = self.criteria.iter().skip(1).map(score);
-        let scores = others.collect::<crate::Result<Vec<_>>>()?;
-        let key = (candidate.candidate_id.clone(), score(&first)?);
+        let best = [RefitCriterion::best(1)];
+        let criteria = match self.criteria.as_slice() {
+            [] => &best[..],
+            criteria => criteria,
+        };
+        let objective = criteria[0].ranks_by(metric).objective;
+        let scores = criteria.iter().map(score).collect::<Vec<_>>();
+        let id = candidate.candidate_id.clone();
         let index = self.fits.partition_point(|(other, fit)| {
-            if fit.group.left_out != self.group.left_out {
-                fit.group.left_out < self.group.left_out
-            } else if self.declaration_order {
-                crate::selection::compare_score_values(objective, other.1, key.1).is_le()
-            } else {
-                crate::selection::compare_scores(objective, other, &key).is_lt()
+            let groups = fit.group.left_out.cmp(&self.group.left_out);
+            let order = groups.then_with(|| compare_defined(objective, fit.scores[0], scores[0]));
+            match self.declaration_order {
+                true => order.is_le(),
+                false => {
+                    let order = order.then_with(|| crate::selection::compare_ids(other, &id));
+                    order.is_lt()
+                }
             }
         });
         let model = self.group.written_model;
@@ -388,7 +448,7 @@ impl RetainedCv {
                 group: self.group,
                 scores,
             };
-            self.fits.insert(index, (key, Box::new(fit)));
+            self.fits.insert(index, (id, Box::new(fit)));
             let places = (0..self.fits.len()).collect::<Vec<_>>();
             let others = (1..self.criteria.len()).flat_map(|at| self.best_of(at, metric, &places));
             let others = others.collect::<std::collections::BTreeSet<_>>();
@@ -398,7 +458,6 @@ impl RetainedCv {
                 }
             }
         }
-        Ok(())
     }
 }
 
@@ -420,7 +479,7 @@ where
             models,
             run_id,
             Some(root_seed),
-            selection_metric,
+            &selection_metric.into(),
             None,
             retained.as_deref_mut(),
             run_fit_cv,
@@ -546,7 +605,7 @@ where
         let results = run_fit_cv(plan, &mut context)?;
         context.collect_cross_fold_validation_scores_for_target(
             plan_oof_partition_mode(plan),
-            metric,
+            &metric.into(),
             None,
         )?;
         return Ok(PreparedRefit {

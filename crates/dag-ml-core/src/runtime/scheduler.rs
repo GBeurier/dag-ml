@@ -608,9 +608,6 @@ impl SequentialScheduler {
         validate_hpo_progressive_fold_topology(plan)?;
         // Trials are compared by the score of all folds. Only a pruner compares single folds.
         let prunes = hpo.study.optimizer.pruner != crate::hpo::HpoPruner::None;
-        if let (true, Some(folds)) = (prunes, &plan.fold_set) {
-            crate::metrics::refuse_undefined_r2_folds(hpo.selection.metric, folds)?;
-        }
         admit_plan_fold_set(plan, data_provider)?;
         let controller = controllers.get(&hpo.controller_id).ok_or_else(|| {
             DagMlError::RuntimeValidation(format!(
@@ -759,7 +756,7 @@ impl SequentialScheduler {
             }
             if let Err(error) = candidate_ctx.collect_cross_fold_validation_scores_for_target(
                 plan_oof_partition_mode(&candidate_plan),
-                hpo.selection.metric,
+                &hpo.selection.metric.into(),
                 Some(&hpo.selection.producer_node),
             ) {
                 session.tell(
@@ -809,28 +806,23 @@ impl SequentialScheduler {
                 continue;
             };
             report.variant_id = Some(proposal.variant.variant_id.clone());
-            let score = report
-                .metrics
-                .get(hpo.selection.metric.name())
-                .copied()
-                .filter(|score| score.is_finite());
-            let Some(score) = score else {
-                session.tell(
-                    proposal.trial_id,
-                    RuntimeHpoTerminal::Failed {
-                        failure: RuntimeHpoFailure {
-                            code: "DAGML_SCORE_NONFINITE".to_string(),
-                            message: format!(
-                                "runtime HPO trial `{}` emitted no finite `{}` score",
-                                proposal.trial_id,
-                                hpo.selection.metric.name()
-                            ),
-                            retryable: false,
+            let score = match report.trial_score(hpo.selection.metric.name()) {
+                Ok(score) => score,
+                Err(error) => {
+                    session.tell(
+                        proposal.trial_id,
+                        RuntimeHpoTerminal::Failed {
+                            failure: RuntimeHpoFailure {
+                                code: "DAGML_SCORE_NONFINITE".to_string(),
+                                message: error.to_string(),
+                                retryable: false,
+                            },
                         },
-                    },
-                )?;
-                terminal_trials.insert(proposal.trial_id, HpoTrialTerminalState::Failed);
-                continue;
+                    )?;
+                    first_candidate_error.get_or_insert_with(|| error.to_string());
+                    terminal_trials.insert(proposal.trial_id, HpoTrialTerminalState::Failed);
+                    continue;
+                }
             };
             session.tell(proposal.trial_id, RuntimeHpoTerminal::Completed { score })?;
             terminal_trials.insert(proposal.trial_id, HpoTrialTerminalState::Completed);
@@ -993,26 +985,11 @@ impl SequentialScheduler {
                     fold_reports.len()
                 )));
             };
-            if let Err(error) =
-                fold_report.refuse_undefined_fold_r2(feedback.selection.metric.name())
-            {
-                if feedback.prunes {
-                    return Err(error);
-                }
-                continue;
-            }
-            let score = fold_report
-                .metrics
-                .get(feedback.selection.metric.name())
-                .copied()
-                .filter(|score| score.is_finite())
-                .ok_or_else(|| {
-                    DagMlError::RuntimeValidation(format!(
-                        "runtime HPO trial `{}` fold {fold_id:?} emitted no finite `{}` intermediate score",
-                        feedback.trial_id,
-                        feedback.selection.metric.name()
-                    ))
-                })?;
+            let score = match fold_report.trial_score(feedback.selection.metric.name()) {
+                // The trials are compared by the score of all the folds.
+                Err(DagMlError::OperatorFailure { .. }) if !feedback.prunes => continue,
+                score => score?,
+            };
             let step = i32::try_from(step).map_err(|_| {
                 DagMlError::RuntimeValidation(
                     "runtime HPO fold intermediate count exceeds i32".to_string(),
@@ -1064,7 +1041,7 @@ impl SequentialScheduler {
             variant.seed.or(plan.campaign.root_seed),
         );
         context.variant_id = Some(variant.variant_id.clone());
-        context.training_score_kinds = TrainingScoreKinds::searching(request.metric);
+        context.training_score_kinds = request.scoring(plan, controllers, data_provider)?.1;
         context.configure_global_oof_aggregation(plan, data_provider)?;
         self.execute_phase_scope(
             plan,
@@ -1107,17 +1084,7 @@ impl SequentialScheduler {
                 fold.fold_id
             )));
         };
-        report.refuse_undefined_fold_r2(request.metric.name())?;
-        let score = report
-            .metrics
-            .get(request.metric.name())
-            .copied()
-            .filter(|score| score.is_finite())
-            .ok_or_else(|| {
-                DagMlError::RuntimeValidation(
-                    "host HPO worker requires a finite native fold score".into(),
-                )
-            })?;
+        let score = report.trial_score(&request.metric)?;
         Ok((scores, score))
     }
 
@@ -1185,17 +1152,7 @@ impl SequentialScheduler {
                     fold.fold_id
                 )));
             };
-            report.refuse_undefined_fold_r2(request.metric.name())?;
-            let score = report
-                .metrics
-                .get(request.metric.name())
-                .copied()
-                .filter(|score| score.is_finite())
-                .ok_or_else(|| {
-                    DagMlError::RuntimeValidation(
-                        "host HPO pruning requires a finite native fold score".into(),
-                    )
-                })?;
+            let score = report.trial_score(&request.metric)?;
             let step = u32::try_from(step).map_err(|_| {
                 DagMlError::RuntimeValidation("host HPO pruning fold count exceeds u32".into())
             })?;
@@ -4362,6 +4319,8 @@ mod hpo_scheduler_tests {
         trace: Arc<Mutex<Vec<String>>>,
         fail_variant: Option<VariantId>,
         score_by_trial: bool,
+        /// The measured value of the second sample. That of the first is 1.
+        second: f64,
     }
 
     impl RuntimeController for HpoTestModel {
@@ -4376,9 +4335,9 @@ mod hpo_scheduler_tests {
                     "controlled HPO fold failure".to_string(),
                 ));
             }
-            let sample_id = match task.fold_id.as_ref().map(FoldId::as_str) {
-                Some("fold:0") => SampleId::new("sample:one").unwrap(),
-                Some("fold:1") => SampleId::new("sample:two").unwrap(),
+            let (sample_id, measured) = match task.fold_id.as_ref().map(FoldId::as_str) {
+                Some("fold:0") => (SampleId::new("sample:one").unwrap(), 1.0),
+                Some("fold:1") => (SampleId::new("sample:two").unwrap(), self.second),
                 other => {
                     return Err(DagMlError::RuntimeValidation(format!(
                         "HPO test model received unexpected fold {other:?}"
@@ -4399,7 +4358,7 @@ mod hpo_scheduler_tests {
                 let magnitude = (trial_id + 1) as f64;
                 1.0 + magnitude * magnitude
             } else {
-                1.0
+                measured
             };
             Ok(NodeResult {
                 schema_version: None,
@@ -4435,7 +4394,7 @@ mod hpo_scheduler_tests {
                     validity_masks: None,
                     level: PredictionLevel::Sample,
                     unit_ids: vec![PredictionUnitId::Sample(sample_id)],
-                    values: vec![vec![1.0]].into(),
+                    values: vec![vec![measured]].into(),
                     target_names: vec!["target".to_string()],
                 }],
                 procedure_results: Vec::new(),
@@ -4874,6 +4833,7 @@ mod hpo_scheduler_tests {
                 trace: Arc::clone(&trace),
                 fail_variant: None,
                 score_by_trial: false,
+                second: 1.0,
             }))
             .unwrap();
         let hpo = RuntimeHpoExecutionContext {
@@ -4999,6 +4959,7 @@ mod hpo_scheduler_tests {
                 trace: Arc::clone(&prune_trace),
                 fail_variant: None,
                 score_by_trial: false,
+                second: 1.0,
             }))
             .unwrap();
         let mut pruning_hpo = hpo.clone();
@@ -5059,6 +5020,7 @@ mod hpo_scheduler_tests {
                 trace: Arc::clone(&failed_trace),
                 fail_variant: Some(VariantId::new("hpo:trial:2").unwrap()),
                 score_by_trial: false,
+                second: 1.0,
             }))
             .unwrap();
         let failed = SequentialScheduler
@@ -5113,8 +5075,9 @@ mod hpo_scheduler_tests {
             .iter()
             .any(|event| event == "tell_failed"));
 
-        // Each fold validates one row, so its R2 is undefined. A pruner would compare it. Without
-        // a pruner the trials are compared by the R2 of both folds together.
+        // Each fold validates one row, so its R2 is undefined and a trial that a pruner would
+        // compare by it fails. Without a pruner the trials are compared by the R2 of both folds
+        // together.
         let r2_trace = Arc::new(Mutex::new(Vec::new()));
         let mut r2_controllers = RuntimeControllerRegistry::new();
         r2_controllers
@@ -5132,6 +5095,7 @@ mod hpo_scheduler_tests {
                 trace: Arc::clone(&r2_trace),
                 fail_variant: None,
                 score_by_trial: false,
+                second: 3.0,
             }))
             .unwrap();
         let mut r2_hpo = hpo.clone();
@@ -5145,10 +5109,14 @@ mod hpo_scheduler_tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("validation fold `fold:0`, which has 1 row"),
+            error.contains("`r2` is undefined in the fold `fold:0`"),
             "{error}"
         );
-        assert!(r2_trace.lock().unwrap().is_empty());
+        let events = std::mem::take(&mut *r2_trace.lock().unwrap());
+        assert!(
+            events.iter().any(|event| event == "tell_failed"),
+            "{events:?}"
+        );
         r2_hpo.study.optimizer.pruner = HpoPruner::None;
         let pooled = SequentialScheduler
             .execute_hpo_campaign(&plan, &r2_controllers, &provider, &ctx, &r2_hpo)
@@ -5385,6 +5353,7 @@ mod hpo_scheduler_tests {
                 trace: Arc::clone(&resumed_trace),
                 fail_variant: None,
                 score_by_trial: false,
+                second: 1.0,
             }))
             .unwrap();
         let mut resumed_hpo = hpo.clone();

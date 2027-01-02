@@ -177,6 +177,8 @@ const REPETITION_STEPS: [&str; 2] = ["rep_to_sources", "rep_to_pp"];
 pub(crate) const REPETITION_METADATA_KEY: &str = "dsl_repetition_step";
 /// The name of a branch as the user wrote it, when its id cannot hold this text.
 pub(crate) const BRANCH_NAME: &str = "dsl_branch_name";
+/// The names of the branches around a step, from the outer one, when there are several.
+pub(crate) const BRANCH_PATH: &str = "dsl_branch_path";
 /// The setting for the samples that a source lacks, in the options of a merge of sources or
 /// beside `by_source`.
 pub(crate) const MISSING_SOURCES: &str = "missing_source_policy";

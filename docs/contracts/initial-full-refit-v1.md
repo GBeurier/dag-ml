@@ -19,6 +19,15 @@ replay. The package stores native artifact bytes as base64 in
 marked `HostSidecar` and needs its separately persisted sidecar for replay.
 The package itself does not claim to contain host model bytes.
 
+`InitialFullRefitPackage::without_samples` and
+`PortablePredictorPackage::without_samples` give the form of a model in a file.
+Its campaign metadata has the entry `without_samples`, which lists in words
+what the recipe lost. It has no fold, no training relation, no training sample
+ID and no influence entry, and its fingerprints are those of this content. It
+predicts, explains and gives its intervals like the complete package. A fit
+refuses its plan, and an `external_test` cohort is refused, because nothing can
+show that its samples are new to the model.
+
 In the CLI, `run-process-dsl-refit-phase --package-output PATH` executes and
 writes the package; `--package-id` selects its ID. The outcome JSON includes
 `initial_full_refit_package` and may retain actual final/test reports, but no

@@ -32,7 +32,7 @@ fn browser_hpo_worker_window_is_phase_bounded_and_checkpoint_keyed() {
         fold_score_reduction: None,
         target_node: NodeId::new("model:pls").unwrap(),
         trial_budget: 3,
-        metric: RegressionMetricKind::Rmse,
+        metric: "rmse".into(),
         direction: crate::selection::MetricObjective::Minimize,
         optimizer_descriptor: BTreeMap::from([("owner".into(), json!("browser"))]),
     };
@@ -102,7 +102,7 @@ fn browser_hpo_worker_fold_stops_before_next_fold() {
         fold_score_reduction: None,
         target_node: NodeId::new("model:pls").unwrap(),
         trial_budget: 1,
-        metric: RegressionMetricKind::Rmse,
+        metric: "rmse".into(),
         direction: crate::selection::MetricObjective::Minimize,
         optimizer_descriptor: BTreeMap::from([("owner".into(), json!("browser"))]),
     };
@@ -184,7 +184,7 @@ fn browser_hpo_worker_window_terminalizes_real_pruned_prefix() {
         fold_score_reduction: None,
         target_node: NodeId::new("model:pls").unwrap(),
         trial_budget: 2,
-        metric: RegressionMetricKind::Rmse,
+        metric: "rmse".into(),
         direction: crate::selection::MetricObjective::Minimize,
         optimizer_descriptor: BTreeMap::from([("owner".into(), json!("browser"))]),
     };
@@ -356,7 +356,7 @@ fn host_hpo_owns_budget_native_scores_and_selection_without_refit() {
         fold_score_reduction: None,
         target_node: NodeId::new("model:pls").unwrap(),
         trial_budget: 3,
-        metric: RegressionMetricKind::Rmse,
+        metric: "rmse".into(),
         direction: crate::selection::MetricObjective::Minimize,
         optimizer_descriptor: BTreeMap::from([("owner".into(), json!("test-host"))]),
     };
@@ -595,7 +595,7 @@ fn failing_host_fixture(
         progressive_pruning: false,
         target_node: NodeId::new("model:pls").unwrap(),
         trial_budget: 3,
-        metric: RegressionMetricKind::Rmse,
+        metric: "rmse".into(),
         direction: crate::selection::MetricObjective::Minimize,
         optimizer_descriptor: BTreeMap::from([
             ("space".into(), json!({"n_components": [1, 2, 3]})),
@@ -608,7 +608,7 @@ fn failing_host_fixture(
 
 /// The two folds of this campaign leave one sample out.
 #[test]
-fn host_hpo_refuses_to_compare_the_r2_of_one_row_folds() {
+fn a_trial_without_the_r2_of_a_one_row_fold_fails_with_its_reason() {
     let (plan, controllers, provider, mut request) = durable_host_fixture(false);
     let search = |request: &HostHpoSearchRequest| {
         let mut proposals = DurableHostProposals {
@@ -633,7 +633,7 @@ fn host_hpo_refuses_to_compare_the_r2_of_one_row_folds() {
         assert_eq!(result.selected_trial_index, 0);
         assert_eq!(result.selected_params["n_components"], json!(1.0));
     }
-    request.metric = RegressionMetricKind::R2;
+    request.metric = "r2".into();
     request.direction = crate::selection::MetricObjective::Maximize;
     for (reduction, pruning) in [
         (Some(HostHpoFoldReduction::Mean), false),
@@ -646,12 +646,14 @@ fn host_hpo_refuses_to_compare_the_r2_of_one_row_folds() {
         let (result, asked) = search(&request);
         let error = result.unwrap_err().to_string();
         assert!(
-            error.contains(
-                "metric `r2` is undefined in validation fold `fold:0`, which has 1 row: R2 needs at least two; use `rmse`, or select by the pooled out-of-fold score"
-            ),
+            error.contains("`r2` is undefined in the fold `fold:0`"),
             "{error}"
         );
-        assert!(asked.is_empty(), "refused before the first trial");
+        assert!(
+            error.contains(crate::metrics::reason::CONSTANT_TRUTH),
+            "{error}"
+        );
+        assert_eq!(asked, [0, 1, 2], "each trial fails alone");
     }
     // The score of both folds together has two rows, so it still selects.
     request.fold_score_reduction = None;
@@ -1824,7 +1826,7 @@ fn host_hpo_durable_refuses_changed_binding_corruption_and_inconsistent_scores_b
                     .optimizer_descriptor
                     .insert("seed".into(), json!(99));
             }
-            "metric" => changed_request.metric = RegressionMetricKind::Mae,
+            "metric" => changed_request.metric = "mae".into(),
             "reduction" => changed_request.fold_score_reduction = Some(HostHpoFoldReduction::Mean),
             "graph" => changed_checkpoint.binding.graph_fingerprint = "different".into(),
             "controller" => changed_checkpoint.binding.controller_fingerprint = "different".into(),

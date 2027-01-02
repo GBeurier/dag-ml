@@ -214,6 +214,7 @@ impl Lab {
 }
 
 struct Provider {
+    lab: Arc<Lab>,
     relations: Relations,
     identities: Vec<TrainingDataIdentity>,
 }
@@ -248,6 +249,18 @@ impl RuntimeDataProvider for Provider {
     }
     fn coordinator_relations(&self, _binding: &DataBinding) -> Result<Option<Relations>> {
         Ok(Some(self.relations.clone()))
+    }
+    fn training_targets(
+        &self,
+        _binding: &DataBinding,
+        samples: &[SampleId],
+    ) -> Result<Option<TrainingTargets>> {
+        let y = self.lab.targets();
+        Ok(Some(TrainingTargets {
+            values: samples.iter().map(|id| y[id]).collect(),
+            mask: None,
+            names: vec!["protein".into()],
+        }))
     }
 }
 
@@ -879,11 +892,40 @@ fn bench(
             }))
             .unwrap();
     }
+    controllers.register_metric(Arc::new(NotTooGood)).unwrap();
     let provider = Provider {
+        lab: lab.clone(),
         relations: facts.relations.clone(),
         identities: request.data_identities.clone(),
     };
     (lab, controllers, provider)
+}
+
+/// The metric of a user: the RMSE, where a value under 1 is not believed.
+struct NotTooGood;
+
+impl HostMetric for NotTooGood {
+    fn name(&self) -> &str {
+        "not_too_good"
+    }
+
+    fn objective(&self) -> MetricObjective {
+        MetricObjective::Minimize
+    }
+
+    fn score(
+        &self,
+        measured: &[f64],
+        predicted: &[f64],
+        _width: usize,
+    ) -> std::result::Result<f64, String> {
+        let squares = measured.iter().zip(predicted).map(|(y, p)| (y - p).powi(2));
+        let rmse = (squares.sum::<f64>() / measured.len() as f64).sqrt();
+        match rmse < 1.0 {
+            true => Err("the error is too small to be true".into()),
+            false => Ok(rmse),
+        }
+    }
 }
 
 fn try_train(request: TrainingRequest, facts: &TrainingDataFacts) -> Result<Run> {
@@ -1205,6 +1247,84 @@ fn sweep_configs() -> Vec<Config> {
         }
     }
     configs
+}
+
+/// The RMSE of the six pipelines are 7.07, 1.25, 0.36, 6.42, 3.67 and 0.54.
+#[test]
+fn the_metric_of_a_user_chooses_another_pipeline_than_the_rmse() {
+    let best = [RefitCriterion::best(1)];
+    let (usual, _) = try_train_ranks(compile(SWEEP).unwrap(), &facts(), &[], None, &best).unwrap();
+    assert_eq!(usual.selected_ordinal(), 2);
+    let record = usual.outcome.selection.as_ref().unwrap();
+    assert_eq!(record.score, "cv.rmse");
+    assert_eq!((record.common_rows, record.ranked.len()), (8, 6));
+    assert!(record.excluded.is_empty() && record.scales.is_none());
+
+    let text = format!(
+        r#"{{"schema":"dag-ml.pipeline-dsl.v1","dsl":{SWEEP},
+            "selection":{{"metric":"not_too_good","direction":"minimize"}},
+            "generation":{{"profile":"ordered-python-v1","seed":null}}}}"#
+    );
+    let recipe = DslTrainingRecipe::from_json(&text).unwrap();
+    let request = compile_training_request(&recipe, &manifests(), &facts()).unwrap();
+    let (run, _) = try_train_ranks(request, &facts(), &[], None, &best).unwrap();
+    assert_eq!(run.selected_ordinal(), 1);
+    let record = run.outcome.selection.as_ref().unwrap();
+    assert_eq!(record.score, "cv.not_too_good");
+    assert_eq!(record.objective, MetricObjective::Minimize);
+    let (variants, usual) = (run.variants(), usual.scores());
+    let place = |id: &VariantId| variants.iter().position(|variant| variant == id).unwrap();
+    let ranked = record.ranked.iter().map(|one| place(&one.variant_id));
+    assert_eq!(ranked.collect::<Vec<_>>(), [1, 4, 3, 0]);
+    for one in &record.ranked {
+        assert_close(one.value, usual[one.variant_id.as_str()]);
+    }
+    let excluded = record.excluded.iter().map(|one| {
+        assert!(
+            one.reason.contains("too small to be true"),
+            "{}",
+            one.reason
+        );
+        place(&one.variant_id)
+    });
+    assert_eq!(excluded.collect::<BTreeSet<_>>(), BTreeSet::from([2, 5]));
+    let [refit] = &record.refits[..] else {
+        panic!("one refit");
+    };
+    assert_eq!(refit.variant_id, run.outcome.selected_variant_id);
+    assert_eq!(refit.selected_by, "cv.not_too_good");
+}
+
+/// The eight targets have the mean 3.1375 and the variance 244.33 / 8 - 3.1375^2 = 20.69734375.
+#[test]
+fn the_scaled_error_divides_by_the_deviation_of_the_training_targets() {
+    let text = format!(
+        r#"{{"schema":"dag-ml.pipeline-dsl.v1","dsl":{SWEEP},"selection":{{"metric":"rmse_scaled"}},
+            "generation":{{"profile":"ordered-python-v1","seed":null}}}}"#
+    );
+    let recipe = DslTrainingRecipe::from_json(&text).unwrap();
+    let request = compile_training_request(&recipe, &manifests(), &facts()).unwrap();
+    let run = try_train(request.clone(), &facts()).unwrap();
+    let usual = try_train(compile(SWEEP).unwrap(), &facts()).unwrap();
+    let record = run.outcome.selection.as_ref().unwrap();
+    let scales = record.scales.as_ref().unwrap();
+    assert_eq!((record.score.as_str(), scales.len()), ("cv.rmse_scaled", 1));
+    let deviation = 20.69734375_f64.sqrt();
+    assert_close(scales[0], deviation);
+    assert_eq!(run.selected_ordinal(), 2);
+    let errors = usual.scores();
+    for one in &record.ranked {
+        assert_close(one.value, errors[one.variant_id.as_str()] / deviation);
+    }
+
+    // Every target is 500: there is nothing to divide by, and nothing is fitted.
+    let every = (0..8).collect::<Vec<_>>();
+    let error = try_train_with(request, &facts(), &every, None)
+        .err()
+        .unwrap();
+    let text = error.to_string();
+    assert!(text.contains("for the target `protein`"), "{text}");
+    assert!(text.contains("selection={\"metric\""), "{text}");
 }
 
 #[test]
@@ -2026,7 +2146,15 @@ fn one_cross_validation_refits_the_best_pipelines() {
     )
     .unwrap();
     let one = train(compile(SWEEP).unwrap(), &facts);
-    assert_eq!(run.outcome, one.outcome);
+    // The record of the choice also names the other refits.
+    let chosen = |run: &Run| {
+        let mut outcome = run.outcome.clone();
+        let refits = std::mem::take(&mut outcome.selection.as_mut().unwrap().refits);
+        (outcome, refits)
+    };
+    let ((outcome, refits), (of_one, refit)) = (chosen(&run), chosen(&one));
+    assert_eq!(outcome, of_one);
+    assert_eq!((refits.len(), &refits[..1]), (3, &refit[..]));
     let cv_fits = |run: &Run| {
         let fits = run.lab.fits.lock().unwrap();
         fits.iter()
@@ -2115,7 +2243,7 @@ fn a_refit_ranks_by_its_own_score() {
     let mean = |ranking, metric, top_k| RefitCriterion {
         top_k,
         ranking,
-        metric: Some(metric),
+        metric: Some(Criterion::from(metric).selection().unwrap()),
     };
     let (folds, pooled) = (RefitRanking::FoldMean, RefitRanking::Pooled);
     let mae = RegressionMetricKind::Mae;
@@ -2136,7 +2264,8 @@ fn a_refit_ranks_by_its_own_score() {
         let reports = &run.outcome.score_set.reports;
         let mut expected = Vec::new();
         for criterion in &criteria {
-            let metric = criterion.metric.unwrap_or(RegressionMetricKind::Rmse);
+            let own = criterion.metric.as_ref().map(|metric| &metric.name[..]);
+            let metric = own.unwrap_or("rmse");
             let score = |variant: &VariantId| {
                 let own = reports.iter().filter(|report| {
                     let fold = report.fold_id.as_ref().unwrap().as_str();
@@ -2145,10 +2274,10 @@ fn a_refit_ranks_by_its_own_score() {
                         && (fold == "avg") == (criterion.ranking == pooled)
                         && fold != "w_avg"
                 });
-                let own = own.map(|report| report.metrics[metric.name()]);
+                let own = own.map(|report| report.metrics[metric]);
                 let own = own.collect::<Vec<_>>();
                 let score = own.iter().sum::<f64>() / own.len() as f64;
-                if metric == r2 {
+                if metric == "r2" {
                     -score
                 } else {
                     score

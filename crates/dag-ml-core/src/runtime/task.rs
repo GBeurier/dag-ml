@@ -537,7 +537,7 @@ impl RuntimeHpoExecutionContext {
                 "runtime HPO study identity must not be empty".to_string(),
             ));
         }
-        let expected_direction = match self.selection.metric.objective() {
+        let expected_direction = match self.selection.metric.ranking_objective()? {
             crate::MetricObjective::Minimize => crate::HpoDirection::Minimize,
             crate::MetricObjective::Maximize => crate::HpoDirection::Maximize,
         };

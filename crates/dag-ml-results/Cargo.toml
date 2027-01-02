@@ -1,6 +1,6 @@
 [package]
 name = "dag-ml-results"
-description = "Validated native results reader for dag-ml prediction and score records."
+description = "Results of a dag-ml run: predictions, scores, selection and their Parquet files."
 version.workspace = true
 edition.workspace = true
 # Patched ZSTD support is provided by Parquet 60 (Rust 1.88).
@@ -23,5 +23,4 @@ bytes = "1"
 parquet = { version = "60.2.0", default-features = false, features = ["arrow"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 thiserror.workspace = true

@@ -2112,6 +2112,7 @@ pub fn derive_attached_conformal_calibration_context(
         physical_sample_ids: point.sample_ids.clone(),
         origin_sample_ids,
         target_names: output.binding.target_names.clone(),
+        unnamed_samples: 0,
         manifest_fingerprint: String::new(),
     };
     calibration_cohort.manifest_fingerprint = calibration_cohort.compute_fingerprint()?;
@@ -2445,6 +2446,11 @@ fn validate_replay_training_authority(
                 "training replay is missing external data envelope for `{key}`"
             ))
         })?;
+        if plan.campaign.is_without_samples() {
+            let cohort = envelope.predict_cohort.as_ref();
+            cohort.map_or(Ok(()), crate::initial_refit::refuse_external_test)?;
+            continue;
+        }
         envelope.validate_external_test_training_authority(
             requirement.relation_fingerprint.as_deref(),
             None,
@@ -2484,10 +2490,20 @@ fn bind_replay_cohort(
 }
 
 fn seal_replay_plan(plan: &mut ExecutionPlan, bundle: &mut ExecutionBundle) -> Result<()> {
+    sign_plan(plan)?;
+    bind_bundle(bundle, plan)
+}
+
+/// Write the fingerprints of a changed plan.
+pub(crate) fn sign_plan(plan: &mut ExecutionPlan) -> Result<()> {
     plan.graph_fingerprint = stable_json_fingerprint(&plan.graph_plan.graph)?;
     plan.campaign_fingerprint = plan.campaign.fingerprint()?;
     plan.controller_fingerprint = stable_json_fingerprint(&plan.controller_manifests)?;
-    plan.validate()?;
+    plan.validate()
+}
+
+/// Write the fingerprints of a changed plan in its bundle.
+pub(crate) fn bind_bundle(bundle: &mut ExecutionBundle, plan: &ExecutionPlan) -> Result<()> {
     bundle.graph_fingerprint = plan.graph_fingerprint.clone();
     bundle.campaign_fingerprint = plan.campaign_fingerprint.clone();
     bundle.controller_fingerprint = plan.controller_fingerprint.clone();

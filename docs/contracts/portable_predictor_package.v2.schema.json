@@ -5,13 +5,26 @@
   "description": "Portable predictor with a version 3 execution bundle and optional conformal calibration and replay evidence.",
   "type": "object",
   "additionalProperties": false,
-  "dependentRequired": {
-    "conformal_calibration": [
-      "conformal_calibration_replay"
-    ],
-    "conformal_calibration_replay": [
-      "conformal_calibration"
+  "if": {
+    "required": [
+      "training_influence"
     ]
+  },
+  "then": {
+    "dependentRequired": {
+      "conformal_calibration": [
+        "conformal_calibration_replay"
+      ],
+      "conformal_calibration_replay": [
+        "conformal_calibration"
+      ]
+    }
+  },
+  "else": {
+    "$comment": "A package without samples: the form of a model in a file.",
+    "properties": {
+      "conformal_calibration_replay": false
+    }
   },
   "required": [
     "schema_version",
@@ -23,7 +36,6 @@
     "execution_bundle",
     "output_bindings",
     "predictor_node_ids",
-    "training_influence",
     "data_identities",
     "fitted_artifact_mode",
     "artifact_bindings",

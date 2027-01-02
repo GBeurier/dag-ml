@@ -394,6 +394,17 @@
           "description": "The searched parameters of a trial, by their name in the search. Absent for the variants of a sweep.",
           "type": "object"
         },
+        "node_params": {
+          "description": "The parameters that the variant chose, by node. The others are those of the recipe.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object"
+          }
+        },
+        "error": {
+          "description": "Why the variant failed, or why it has no rank.",
+          "type": "string"
+        },
         "status": {
           "enum": [
             "scored",

@@ -531,13 +531,7 @@ pub(crate) fn validate_torch_search(
             .optimizer_descriptor
             .get("pruner")
             .is_some_and(|value| !value.is_null() && value != "none")
-        || !matches!(
-            request.metric,
-            crate::RegressionMetricKind::Mse
-                | crate::RegressionMetricKind::Rmse
-                | crate::RegressionMetricKind::Mae
-                | crate::RegressionMetricKind::R2
-        )
+        || !["mse", "rmse", "mae", "r2"].contains(&request.metric.as_str())
     {
         return refuse("serial regression search without pruning or generated views required");
     }

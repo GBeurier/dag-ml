@@ -23,14 +23,17 @@ the R and MATLAB host fixtures) and the parity oracle, generator and test. Rust
 sources, bindings, scripts and narrative docs are covered by their own CI gates
 and need no pack refresh when edited.
 
-Metric providers receive a self-fingerprinted `MetricEvaluationTask` containing
-the semantic and implementation references, exact scope, unit identities,
-prediction/target matrices and declared optional inputs. They return a
-self-fingerprinted `MetricEvaluationResult`. DAG-ML rejects identity,
+A `MetricEvaluationTask` records one evaluation of a metric: the semantic and
+implementation references, exact scope, unit identities, prediction/target
+matrices and declared optional inputs, under its own fingerprint. The
+`MetricEvaluationResult` holds the values. DAG-ML rejects identity,
 implementation, scope, coverage and non-finite-value mismatches before applying
-the declared reduction. Built-in metrics use this same registry and delegate to
-the existing native kernels; binding-local metrics register an implementation
-under the descriptor's opaque `registry_key`.
+the declared reduction. Binding-local metrics register an implementation under
+the descriptor's opaque `registry_key`.
+
+A training run does not use these documents. Its native scores come from
+`ScoredRows::score`, and a host adds a metric of its own with
+`RuntimeControllerRegistry::register_metric`, which takes a `HostMetric`.
 
 `LossSpec` defines optimizer-objective semantics; `MetricSpec` defines
 evaluation semantics and objective direction. Pipeline roles remain separate,

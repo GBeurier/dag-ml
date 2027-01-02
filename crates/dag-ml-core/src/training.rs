@@ -32,6 +32,7 @@ use crate::relation::{EntityUnitLevel, Relations};
 use crate::replay::{replay_request_from_outcome, TrainingReplayOutcome};
 use crate::selection::{RefitStrategy, SelectionPolicy};
 use crate::state_bytes::{signed_form, StatesBeside};
+use crate::without_samples::{without_samples, HostRecord};
 use crate::Shared;
 use dag_ml_data_core::Check;
 
@@ -1671,6 +1672,18 @@ pub struct PredictorTemplate {
 }
 
 impl PredictorTemplate {
+    /// The signed template of a plan.
+    pub(crate) fn of_plan(plan: &ExecutionPlan) -> Result<Self> {
+        let mut template = Self {
+            graph: plan.graph_plan.graph.clone(),
+            campaign: plan.campaign.clone(),
+            controller_manifests: plan.controller_manifests.clone(),
+            template_fingerprint: String::new(),
+        };
+        template.template_fingerprint = template.compute_fingerprint()?;
+        Ok(template)
+    }
+
     pub fn compute_fingerprint(&self) -> Result<String> {
         signature(self, &["template_fingerprint"], "predictor template")
     }
@@ -2292,7 +2305,10 @@ pub struct PortablePredictorPackage {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run_output_bindings: Vec<OutputBinding>,
     pub predictor_node_ids: Vec<NodeId>,
-    pub training_influence: Shared<TrainingInfluenceManifest>,
+    /// The rows that each step learned from. None in a package without samples, the form of a
+    /// model in a file: see [`Self::without_samples`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub training_influence: Option<Shared<TrainingInfluenceManifest>>,
     pub data_identities: Vec<TrainingDataIdentity>,
     pub fitted_artifact_mode: FittedArtifactMode,
     pub artifact_bindings: Vec<PackageArtifactBinding>,
@@ -2320,12 +2336,54 @@ impl PortablePredictorPackage {
     }
 
     /// The fits that made the model and the selections that chose it. `training_influence` has
-    /// the rows that SELECT scored for a single candidate too, which chose nothing.
-    pub fn influences(&self) -> impl Iterator<Item = &TrainingInfluenceEntry> {
+    /// the rows that SELECT scored for a single candidate too, which chose nothing. None when the
+    /// package has no samples: it cannot tell whether a row is new.
+    pub fn influences(&self) -> Option<impl Iterator<Item = &TrainingInfluenceEntry>> {
+        let influence = self.training_influence.as_ref()?;
         let chosen = self.effective_plan.chosen_by_score();
-        self.training_influence.entries.iter().filter(move |entry| {
+        Some(influence.entries.iter().filter(move |entry| {
             chosen || entry.kind != TrainingInfluenceKind::HpoSelection || entry.node_id.is_some()
-        })
+        }))
+    }
+
+    /// This package without the samples of its training, for a file. It predicts, explains and
+    /// gives its intervals to the last bit like the complete one, and has the recipe of a new
+    /// training. The folds, the rows that each step learned from, the out-of-fold predictions, the
+    /// trials of the searches and the samples of the calibration are not in it.
+    ///
+    /// Its own fingerprints, and those of its plan, its bundle and its calibration, are the ones
+    /// of this content. `training_outcome` still names the run that made it.
+    pub fn without_samples(&self, host: HostRecord<'_>) -> Result<Self> {
+        if self.training_influence.is_none() {
+            return Ok(self.clone());
+        }
+        let bundle = Some(&self.execution_bundle);
+        let (plan, bundle) = without_samples(&self.effective_plan, bundle, host)?;
+        let mut package = self.clone();
+        package.effective_plan = plan;
+        package.execution_bundle = bundle.expect("given above");
+        package.template = PredictorTemplate::of_plan(&package.effective_plan)?;
+        package.training_influence = None;
+        package.conformal_calibration_replay = None;
+        if let Some(calibration) = package.conformal_calibration.take() {
+            let calibration = calibration.without_samples()?;
+            package.execution_bundle.conformal_calibration = Some(calibration.reference()?);
+            package.conformal_calibration = Some(calibration);
+        }
+        let outcome = &mut package.training_outcome;
+        outcome.effective_plan_fingerprint = signature(
+            &package.effective_plan,
+            &[],
+            "portable predictor effective plan",
+        )?;
+        outcome.execution_bundle_fingerprint = signature(
+            &package.execution_bundle,
+            &[],
+            "portable predictor execution bundle",
+        )?;
+        package.package_fingerprint = package.compute_fingerprint()?;
+        package.validate_content(None)?;
+        Ok(package)
     }
 
     /// This package with the answer of `node_id`, a model whose predictions another model of
@@ -2422,7 +2480,21 @@ impl PortablePredictorPackage {
         states: &StatesBeside,
     ) -> Result<(crate::TrainingOutcome, Self)> {
         let outcome = crate::TrainingOutcome::from_value_beside(outcome, states)?;
-        let package = Self::read_signed(
+        let package = Self::read_value(value, states, Some(&outcome.training_influence))?;
+        Ok((outcome, package))
+    }
+
+    /// [`Self::from_json_beside`] of JSON that is already decoded.
+    pub fn from_value_beside(value: &serde_json::Value, states: &StatesBeside) -> Result<Self> {
+        Self::read_value(value, states, None)
+    }
+
+    fn read_value(
+        value: &serde_json::Value,
+        states: &StatesBeside,
+        verified_influence: Option<&Shared<TrainingInfluenceManifest>>,
+    ) -> Result<Self> {
+        Self::read_signed(
             crate::canonical::typed_serde_value(value),
             // Preserve the line and column of a refusal in the record's JSON.
             || {
@@ -2430,9 +2502,8 @@ impl PortablePredictorPackage {
                     .or_else(|_| serde_json::from_slice(&serde_json::to_vec(value)?))
             },
             states,
-            Some(&outcome.training_influence),
-        )?;
-        Ok((outcome, package))
+            verified_influence,
+        )
     }
 
     pub(crate) fn read_signed(
@@ -2523,19 +2594,24 @@ impl PortablePredictorPackage {
                 "portable predictor template does not exactly match effective plan".to_string(),
             );
         }
+        if self.training_influence.is_none() != self.effective_plan.campaign.is_without_samples() {
+            return contract_error(
+                "a package has its training influence exactly when its plan has its samples"
+                    .to_string(),
+            );
+        }
         self.execution_bundle
             .validate_against_plan(&self.effective_plan)?;
-        if let Some(state) = &self.execution_bundle.native_fold_hpo_state {
+        let fold_hpo = self.execution_bundle.native_fold_hpo_state.as_ref();
+        if let (Some(state), Some(influence)) = (fold_hpo, &self.training_influence) {
             if state.provenance.data_identities_fingerprint
                 != signature(
                     &self.data_identities,
                     &[],
                     "fold HPO package data identities",
                 )?
-                || state.provenance.training_influence_fingerprint
-                    != self.training_influence.manifest_fingerprint
-                || state.provenance.relation_fingerprint
-                    != self.training_influence.relation_fingerprint
+                || state.provenance.training_influence_fingerprint != influence.manifest_fingerprint
+                || state.provenance.relation_fingerprint != influence.relation_fingerprint
             {
                 return contract_error(
                     "native fold HPO package data/influence/relation provenance differs"
@@ -2545,186 +2621,40 @@ impl PortablePredictorPackage {
         }
         match (
             &self.conformal_calibration,
-            &self.conformal_calibration_replay,
             &self.execution_bundle.conformal_calibration,
         ) {
-            (Some(calibration), Some(replay), Some(reference)) => {
-                if replay
-                    .input_data_identities
-                    .iter()
-                    .any(|identity| identity.target_content_fingerprint.is_none())
-                {
-                    return contract_error(
-                        "conformal calibration replay must bind target content".to_string(),
-                    );
-                }
+            (Some(calibration), Some(reference)) => {
                 reference.validate_against(calibration)?;
                 calibration.validate()?;
-                replay.validate()?;
-                let binding = self
-                    .output_bindings
-                    .iter()
-                    .find(|binding| binding.binding_id == calibration.binding_id)
-                    .ok_or_else(|| {
-                        DagMlError::RuntimeValidation(
-                            "portable predictor conformal binding is absent".to_string(),
-                        )
-                    })?;
-                let fold_set = self.effective_plan.fold_set.as_ref().ok_or_else(|| {
+                let mut bindings = self.output_bindings.iter();
+                let binding = bindings.find(|one| one.binding_id == calibration.binding_id);
+                let binding = binding.ok_or_else(|| {
                     DagMlError::RuntimeValidation(
-                        "portable predictor conformal calibration requires FoldSet".to_string(),
+                        "portable predictor conformal binding is absent".to_string(),
                     )
                 })?;
-                let context = &calibration.context;
-                let mut pre_conformal_bundle = self.execution_bundle.clone();
-                pre_conformal_bundle.conformal_calibration = None;
-                let pre_conformal_outcome_fingerprint = self
-                    .training_outcome
-                    .pre_conformal_outcome_fingerprint
-                    .as_ref()
-                    .ok_or_else(|| {
-                        DagMlError::RuntimeValidation(
-                            "portable predictor conformal state has no pre-conformal source anchor"
-                                .to_string(),
-                        )
-                    })?;
-                let expected_replay_source = TrainingOutcomeRef {
-                    outcome_id: self.training_outcome.outcome_id.clone(),
-                    outcome_fingerprint: pre_conformal_outcome_fingerprint.clone(),
-                    pre_conformal_outcome_fingerprint: None,
-                    training_request_fingerprint: self
-                        .training_outcome
-                        .training_request_fingerprint
-                        .clone(),
-                    effective_plan_fingerprint: self
-                        .training_outcome
-                        .effective_plan_fingerprint
-                        .clone(),
-                    execution_bundle_id: self.training_outcome.execution_bundle_id.clone(),
-                    execution_bundle_fingerprint: signature(
-                        &pre_conformal_bundle,
-                        &[],
-                        "portable predictor pre-conformal execution bundle",
-                    )?,
-                    output_binding_fingerprints: self
-                        .training_outcome
-                        .output_binding_fingerprints
-                        .clone(),
-                    training_influence_fingerprint: self
-                        .training_outcome
-                        .training_influence_fingerprint
-                        .clone(),
-                    data_identities_fingerprint: self
-                        .training_outcome
-                        .data_identities_fingerprint
-                        .clone(),
-                };
-                let replay_request = replay_request_from_outcome(replay);
-                replay_request.validate()?;
-                if context.predictor_binding_fingerprint != binding.binding_fingerprint
-                    || self
-                        .training_outcome
-                        .pre_conformal_outcome_fingerprint
-                        .as_deref()
-                        != Some(context.source_training_outcome_fingerprint.as_str())
-                    || context.data_identities_fingerprint
-                        != self.training_outcome.data_identities_fingerprint
-                    || context.training_influence_fingerprint
-                        != self.training_influence.manifest_fingerprint
-                    || context.fold_set_fingerprint != fold_set_fingerprint(fold_set)?
-                    || context.calibration_replay_outcome_fingerprint != replay.outcome_fingerprint
-                    || replay.source_training_outcome != expected_replay_source
-                    || replay_request.source_outcome_fingerprint
-                        != *pre_conformal_outcome_fingerprint
-                    || replay.replay_request_id != replay_request.request_id
-                    || replay.phase != Phase::Predict
-                    || replay.bundle_id != self.execution_bundle.bundle_id
-                    || replay.plan_id != self.effective_plan.id
-                {
-                    return contract_error("portable predictor conformal context does not exactly cross-link package provenance".to_string());
-                }
-                if context.relation_fingerprint == self.training_influence.relation_fingerprint {
-                    return contract_error(
-                        "portable predictor calibration relation authority must be distinct from development relations"
-                            .to_string(),
-                    );
-                }
-                let package_bindings = self
-                    .output_bindings
-                    .iter()
-                    .map(|binding| (binding.binding_id.as_str(), binding))
-                    .collect::<BTreeMap<_, _>>();
-                for replay_output in &replay.outputs {
-                    let package_binding = package_bindings
-                        .get(replay_output.binding.binding_id.as_str())
-                        .ok_or_else(|| {
-                            DagMlError::RuntimeValidation(
-                                "portable predictor calibration replay contains an output binding absent from the package"
-                                    .to_string(),
-                            )
-                        })?;
-                    if &replay_output.binding != *package_binding {
-                        return contract_error(
-                            "portable predictor calibration replay output binding does not exactly match the package"
-                                .to_string(),
-                        );
+                match (&self.training_influence, &self.conformal_calibration_replay) {
+                    (Some(influence), Some(replay)) => {
+                        self.validate_calibration_evidence(calibration, binding, replay, influence)?
                     }
-                    replay_output.validate(&self.effective_plan)?;
-                }
-                let replay_output = replay
-                    .outputs
-                    .iter()
-                    .find(|output| output.binding.binding_id == calibration.binding_id)
-                    .ok_or_else(|| {
-                        DagMlError::RuntimeValidation(
-                            "portable predictor calibration replay is missing its selected binding"
-                                .to_string(),
-                        )
-                    })?;
-                let [point] = replay_output.predictions.as_slice() else {
-                    return contract_error(
-                        "portable predictor calibration replay requires exactly one selected point block"
+                    (None, None) => {
+                        let context = &calibration.context;
+                        if calibration.target_names != binding.target_names
+                            || context.predictor_binding_fingerprint != binding.binding_fingerprint
+                        {
+                            return contract_error(
+                                "the calibration of the package is that of another output"
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    _ => return contract_error(
+                        "a package keeps the calibration replay exactly when it has its samples"
                             .to_string(),
-                    );
-                };
-                if replay_output.binding != *binding
-                    || point.sample_ids != calibration.sample_ids
-                    || point.sample_ids != context.calibration_cohort.physical_sample_ids
-                    || !replay.conformal_intervals.is_empty()
-                    || replay.input_data_identities.iter().any(|identity| {
-                        identity.relation_fingerprint != context.relation_fingerprint
-                    })
-                {
-                    return contract_error(
-                        "portable predictor calibration replay evidence does not match its selected binding, samples, or relation authority"
-                            .to_string(),
-                    );
-                }
-                let training_ids = self
-                    .training_influence
-                    .entries
-                    .iter()
-                    .flat_map(|entry| {
-                        entry
-                            .physical_sample_ids
-                            .iter()
-                            .chain(entry.origin_sample_ids.iter())
-                    })
-                    .collect::<BTreeSet<_>>();
-                if context
-                    .calibration_cohort
-                    .physical_sample_ids
-                    .iter()
-                    .chain(context.calibration_cohort.origin_sample_ids.iter())
-                    .any(|sample_id| training_ids.contains(sample_id))
-                {
-                    return contract_error(
-                        "portable predictor calibration cohort overlaps training influence closure"
-                            .to_string(),
-                    );
+                    ),
                 }
             }
-            (None, None, None) => {
+            (None, None) if self.conformal_calibration_replay.is_none() => {
                 if self
                     .training_outcome
                     .pre_conformal_outcome_fingerprint
@@ -2770,16 +2700,19 @@ impl PortablePredictorPackage {
                     .to_string(),
             );
         }
-        // A run signs the same manifest in both roots. Only an exact match shares its check.
-        if verified_influence != Some(&self.training_influence) {
-            self.training_influence.validate()?;
-        }
-        if self.training_influence.manifest_fingerprint
-            != self.training_outcome.training_influence_fingerprint
-        {
-            return contract_error(
-                "portable predictor influence is not cross-linked by outcome reference".to_string(),
-            );
+        if let Some(influence) = &self.training_influence {
+            // A run signs the same manifest in both roots. Only an exact match shares its check.
+            if verified_influence != Some(influence) {
+                influence.validate()?;
+            }
+            if influence.manifest_fingerprint
+                != self.training_outcome.training_influence_fingerprint
+            {
+                return contract_error(
+                    "portable predictor influence is not cross-linked by outcome reference"
+                        .to_string(),
+                );
+            }
         }
         if self.output_bindings.is_empty() {
             return contract_error(
@@ -2857,29 +2790,6 @@ impl PortablePredictorPackage {
                 "portable predictor_node_ids do not exactly match output closure".to_string(),
             );
         }
-        // Training evidence covers every evaluated operator alternative. The
-        // deployment closure remains only the selected, native-pruned graph.
-        let operator_influence = package_operator_influence_plan(self)?;
-        let (influence_plan, influence_closure) = operator_influence.as_ref().map_or(
-            (&self.effective_plan, &expected_closure),
-            |(plan, closure)| (plan, closure),
-        );
-        if self.training_influence.entries.iter().any(|entry| {
-            entry
-                .node_id
-                .as_ref()
-                .is_some_and(|node_id| !influence_closure.contains(node_id))
-        }) {
-            return contract_error(
-                "portable predictor influence references a node outside predictor closure"
-                    .to_string(),
-            );
-        }
-        validate_package_base_influence(
-            &self.training_influence,
-            influence_plan,
-            influence_closure,
-        )?;
         validate_package_data_identities(self)?;
         let data_identities_fingerprint = signature(
             &self.data_identities,
@@ -2892,30 +2802,9 @@ impl PortablePredictorPackage {
                     .to_string(),
             );
         }
-        if self.data_identities.iter().any(|identity| {
-            identity.relation_fingerprint != self.training_influence.relation_fingerprint
-        }) {
-            return contract_error(
-                "portable predictor data identities and training influence bind different relations"
-                    .to_string(),
-            );
+        if let Some(influence) = &self.training_influence {
+            self.validate_influence(influence, &expected_closure)?;
         }
-        // Derive cache namespaces only after the package's data identities are
-        // cross-linked to the bundle, outcome, and influence.
-        crate::training_runtime::validate_oof_cache_namespaces(
-            &self.effective_plan,
-            &self.data_identities,
-            &self
-                .execution_bundle
-                .selected_variant_id
-                .clone()
-                .ok_or_else(|| {
-                    DagMlError::RuntimeValidation(
-                        "predictor package has no selected variant".into(),
-                    )
-                })?,
-            &self.execution_bundle,
-        )?;
         validate_package_artifact_bindings(self)?;
         // A portable package is a deployable predictor, so it must independently
         // prove PREDICT replayability from its own plan/closure/retained artifacts
@@ -2929,6 +2818,216 @@ impl PortablePredictorPackage {
         )? {
             return contract_error(
                 "portable predictor package is not PREDICT-replayable: its predictor closure does not support PREDICT with self-contained retained artifacts".to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The rows that each step learned from, against the plan, the data and the caches.
+    fn validate_influence(
+        &self,
+        influence: &Shared<TrainingInfluenceManifest>,
+        closure: &BTreeSet<NodeId>,
+    ) -> Result<()> {
+        // Training evidence covers every evaluated operator alternative. The
+        // deployment closure remains only the selected, native-pruned graph.
+        let operator_influence = package_operator_influence_plan(self)?;
+        let (plan, closure) = operator_influence
+            .as_ref()
+            .map_or((&self.effective_plan, closure), |(plan, closure)| {
+                (plan, closure)
+            });
+        let mut nodes = influence
+            .entries
+            .iter()
+            .filter_map(|entry| entry.node_id.as_ref());
+        if nodes.any(|node_id| !closure.contains(node_id)) {
+            return contract_error(
+                "portable predictor influence references a node outside predictor closure"
+                    .to_string(),
+            );
+        }
+        validate_package_base_influence(influence, plan, closure)?;
+        let mut identities = self.data_identities.iter();
+        if identities.any(|one| one.relation_fingerprint != influence.relation_fingerprint) {
+            return contract_error(
+                "portable predictor data identities and training influence bind different relations"
+                    .to_string(),
+            );
+        }
+        let selected = self.execution_bundle.selected_variant_id.as_ref();
+        let selected = selected.ok_or_else(|| {
+            DagMlError::RuntimeValidation("predictor package has no selected variant".into())
+        })?;
+        // Derive cache namespaces only after the package's data identities are
+        // cross-linked to the bundle, outcome, and influence.
+        crate::training_runtime::validate_oof_cache_namespaces(
+            &self.effective_plan,
+            &self.data_identities,
+            selected,
+            &self.execution_bundle,
+        )
+    }
+
+    /// The replay that calibrated the intervals, and the samples that it read: none of them
+    /// trained the model.
+    fn validate_calibration_evidence(
+        &self,
+        calibration: &ConformalCalibration,
+        binding: &OutputBinding,
+        replay: &TrainingReplayOutcome,
+        influence: &TrainingInfluenceManifest,
+    ) -> Result<()> {
+        if replay
+            .input_data_identities
+            .iter()
+            .any(|identity| identity.target_content_fingerprint.is_none())
+        {
+            return contract_error(
+                "conformal calibration replay must bind target content".to_string(),
+            );
+        }
+        replay.validate()?;
+        let fold_set = self.effective_plan.fold_set.as_ref().ok_or_else(|| {
+            DagMlError::RuntimeValidation(
+                "portable predictor conformal calibration requires FoldSet".to_string(),
+            )
+        })?;
+        let context = &calibration.context;
+        let mut pre_conformal_bundle = self.execution_bundle.clone();
+        pre_conformal_bundle.conformal_calibration = None;
+        let pre_conformal_outcome_fingerprint = self
+            .training_outcome
+            .pre_conformal_outcome_fingerprint
+            .as_ref()
+            .ok_or_else(|| {
+                DagMlError::RuntimeValidation(
+                    "portable predictor conformal state has no pre-conformal source anchor"
+                        .to_string(),
+                )
+            })?;
+        let expected_replay_source = TrainingOutcomeRef {
+            outcome_id: self.training_outcome.outcome_id.clone(),
+            outcome_fingerprint: pre_conformal_outcome_fingerprint.clone(),
+            pre_conformal_outcome_fingerprint: None,
+            training_request_fingerprint: self
+                .training_outcome
+                .training_request_fingerprint
+                .clone(),
+            effective_plan_fingerprint: self.training_outcome.effective_plan_fingerprint.clone(),
+            execution_bundle_id: self.training_outcome.execution_bundle_id.clone(),
+            execution_bundle_fingerprint: signature(
+                &pre_conformal_bundle,
+                &[],
+                "portable predictor pre-conformal execution bundle",
+            )?,
+            output_binding_fingerprints: self.training_outcome.output_binding_fingerprints.clone(),
+            training_influence_fingerprint: self
+                .training_outcome
+                .training_influence_fingerprint
+                .clone(),
+            data_identities_fingerprint: self.training_outcome.data_identities_fingerprint.clone(),
+        };
+        let replay_request = replay_request_from_outcome(replay);
+        replay_request.validate()?;
+        if context.predictor_binding_fingerprint != binding.binding_fingerprint
+            || self
+                .training_outcome
+                .pre_conformal_outcome_fingerprint
+                .as_deref()
+                != Some(context.source_training_outcome_fingerprint.as_str())
+            || context.data_identities_fingerprint
+                != self.training_outcome.data_identities_fingerprint
+            || context.training_influence_fingerprint != influence.manifest_fingerprint
+            || context.fold_set_fingerprint != fold_set_fingerprint(fold_set)?
+            || context.calibration_replay_outcome_fingerprint != replay.outcome_fingerprint
+            || replay.source_training_outcome != expected_replay_source
+            || replay_request.source_outcome_fingerprint != *pre_conformal_outcome_fingerprint
+            || replay.replay_request_id != replay_request.request_id
+            || replay.phase != Phase::Predict
+            || replay.bundle_id != self.execution_bundle.bundle_id
+            || replay.plan_id != self.effective_plan.id
+        {
+            return contract_error("portable predictor conformal context does not exactly cross-link package provenance".to_string());
+        }
+        if context.relation_fingerprint == influence.relation_fingerprint {
+            return contract_error(
+                "portable predictor calibration relation authority must be distinct from development relations"
+                    .to_string(),
+            );
+        }
+        let package_bindings = self
+            .output_bindings
+            .iter()
+            .map(|binding| (binding.binding_id.as_str(), binding))
+            .collect::<BTreeMap<_, _>>();
+        for replay_output in &replay.outputs {
+            let package_binding = package_bindings
+                .get(replay_output.binding.binding_id.as_str())
+                .ok_or_else(|| {
+                    DagMlError::RuntimeValidation(
+                        "portable predictor calibration replay contains an output binding absent from the package"
+                            .to_string(),
+                    )
+                })?;
+            if &replay_output.binding != *package_binding {
+                return contract_error(
+                    "portable predictor calibration replay output binding does not exactly match the package"
+                        .to_string(),
+                );
+            }
+            replay_output.validate(&self.effective_plan)?;
+        }
+        let replay_output = replay
+            .outputs
+            .iter()
+            .find(|output| output.binding.binding_id == calibration.binding_id)
+            .ok_or_else(|| {
+                DagMlError::RuntimeValidation(
+                    "portable predictor calibration replay is missing its selected binding"
+                        .to_string(),
+                )
+            })?;
+        let [point] = replay_output.predictions.as_slice() else {
+            return contract_error(
+                "portable predictor calibration replay requires exactly one selected point block"
+                    .to_string(),
+            );
+        };
+        if replay_output.binding != *binding
+            || point.sample_ids != calibration.sample_ids
+            || point.sample_ids != context.calibration_cohort.physical_sample_ids
+            || !replay.conformal_intervals.is_empty()
+            || replay
+                .input_data_identities
+                .iter()
+                .any(|identity| identity.relation_fingerprint != context.relation_fingerprint)
+        {
+            return contract_error(
+                "portable predictor calibration replay evidence does not match its selected binding, samples, or relation authority"
+                    .to_string(),
+            );
+        }
+        let training_ids = influence
+            .entries
+            .iter()
+            .flat_map(|entry| {
+                entry
+                    .physical_sample_ids
+                    .iter()
+                    .chain(entry.origin_sample_ids.iter())
+            })
+            .collect::<BTreeSet<_>>();
+        if context
+            .calibration_cohort
+            .physical_sample_ids
+            .iter()
+            .chain(context.calibration_cohort.origin_sample_ids.iter())
+            .any(|sample_id| training_ids.contains(sample_id))
+        {
+            return contract_error(
+                "portable predictor calibration cohort overlaps training influence closure"
+                    .to_string(),
             );
         }
         Ok(())
@@ -3593,13 +3692,7 @@ fn validate_selection_output(
             output.output_id
         ));
     }
-    let metric_name = options.selection.metric.name.as_str();
-    let objective = options.selection.metric.objective;
-    crate::metrics::RegressionMetricKind::resolve_for_prediction_kind(
-        metric_name,
-        objective,
-        output.prediction_kind,
-    )?;
+    options.selection.metric.admit(output.prediction_kind)?;
     Ok(())
 }
 
@@ -5489,7 +5582,7 @@ mod tests {
             output_bindings,
             run_output_bindings: Vec::new(),
             predictor_node_ids: closure.into_iter().collect(),
-            training_influence,
+            training_influence: Some(training_influence),
             data_identities,
             fitted_artifact_mode: FittedArtifactMode::AllowHostSidecar,
             artifact_bindings,
@@ -5750,9 +5843,10 @@ mod tests {
                 binding.compute_fingerprint().unwrap()
             );
         }
+        let influence = package.training_influence.as_ref().unwrap();
         assert_eq!(
-            package.training_influence.manifest_fingerprint,
-            package.training_influence.compute_fingerprint().unwrap()
+            influence.manifest_fingerprint,
+            influence.compute_fingerprint().unwrap()
         );
     }
 
@@ -5769,7 +5863,8 @@ mod tests {
         .into_iter()
         .collect::<BTreeSet<_>>();
         let mut entries = Vec::new();
-        for entry in package.training_influence.entries.clone() {
+        let influence = package.training_influence.as_mut().unwrap();
+        for entry in influence.entries.clone() {
             if entry.node_id.is_some() && base_kinds.contains(&entry.kind) {
                 for suffix in ["fit_cv:fold:0", "fit_cv:fold:1", "refit:full"] {
                     let mut scoped = entry.clone();
@@ -5787,12 +5882,11 @@ mod tests {
                 &right.node_id,
             ))
         });
-        package.training_influence.entries = entries;
-        package.training_influence.manifest_fingerprint = zero_fingerprint();
-        package.training_influence.manifest_fingerprint =
-            package.training_influence.compute_fingerprint().unwrap();
+        influence.entries = entries;
+        influence.manifest_fingerprint = zero_fingerprint();
+        influence.manifest_fingerprint = influence.compute_fingerprint().unwrap();
         package.training_outcome.training_influence_fingerprint =
-            package.training_influence.manifest_fingerprint.clone();
+            influence.manifest_fingerprint.clone();
         package.package_fingerprint = zero_fingerprint();
         package.package_fingerprint = package.compute_fingerprint().unwrap();
         package.validate().unwrap();

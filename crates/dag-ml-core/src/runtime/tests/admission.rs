@@ -232,7 +232,7 @@ fn host_hpo_entry_admits_the_fold_set_before_any_proposal() {
         fold_score_reduction: None,
         target_node: NodeId::new("model:pls").unwrap(),
         trial_budget: 1,
-        metric: RegressionMetricKind::Rmse,
+        metric: "rmse".into(),
         direction: crate::selection::MetricObjective::Minimize,
         optimizer_descriptor: BTreeMap::from([("owner".into(), json!("test-host"))]),
     };

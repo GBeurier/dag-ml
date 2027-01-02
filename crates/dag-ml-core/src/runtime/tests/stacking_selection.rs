@@ -552,37 +552,38 @@ fn stacking_best_fold_uses_validation_score_only_and_stable_ties() {
 }
 
 #[test]
-fn stacking_never_ranks_or_weights_by_the_r2_of_a_one_row_fold() {
-    // A report of an earlier version stores 0.0 or 1.0 for one row. A new one stores no value,
-    // nor does it for the three rows of a fold with a constant truth.
-    for (rows, stored) in [(1, true), (1, false), (2, true), (3, false)] {
+fn stacking_never_ranks_or_weights_by_an_undefined_r2() {
+    for stored in [true, false] {
         let reports = [("model:a", "fold:0", 0.25), ("model:a", "fold:1", 0.5)]
             .into_iter()
             .chain([("model:b", "fold:0", 0.75), ("model:b", "fold:1", 1.0)])
             .map(|(producer, fold, r2)| {
                 let error = 1.0 - r2;
                 let mut metrics = json!({"mae": error, "mse": error, "rmse": error});
-                if stored {
-                    metrics["r2"] = json!(r2);
+                let mut undefined = json!({});
+                match stored {
+                    true => metrics["r2"] = json!(r2),
+                    false => undefined["r2"] = json!(crate::metrics::reason::CONSTANT_TRUTH),
                 }
                 json!({"producer_node": producer, "partition": "validation", "fold_id": fold,
-                       "level": "sample", "row_count": rows, "target_width": 1,
-                       "metrics": metrics})
+                       "level": "sample", "row_count": 3, "target_width": 1,
+                       "metrics": metrics, "undefined_metrics": undefined})
             })
             .collect::<Vec<_>>();
-        let defined = |metric: &str| metric == "rmse" || rows == 2;
+        let defined = |metric: &str| metric == "rmse" || stored;
         let check = |result: Result<String>, metric: &str, expected: &str| match result {
             Ok(value) => {
-                assert!(defined(metric), "{metric} of {rows} rows");
+                assert!(defined(metric), "{metric}");
                 assert_eq!(value, expected);
             }
             Err(error) => {
                 assert!(!defined(metric), "{error}");
-                let reason = match rows {
-                    1 => "`fold:0`, which has 1 row",
-                    _ => "`fold:0`, which has 3 rows but a single true value of a target",
-                };
-                assert!(error.to_string().contains(reason), "{error}");
+                let error = error.to_string();
+                assert!(error.contains("in the fold `fold:0`"), "{error}");
+                assert!(
+                    error.contains(crate::metrics::reason::CONSTANT_TRUTH),
+                    "{error}"
+                );
             }
         };
         for metric in ["rmse", "r2"] {

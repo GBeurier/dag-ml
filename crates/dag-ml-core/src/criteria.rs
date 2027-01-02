@@ -1167,10 +1167,13 @@ pub fn builtin_loss_catalog() -> Result<BTreeMap<String, LossSpec>> {
         .collect())
 }
 
+/// The metrics that rank by the measured and predicted values alone: `rmse_scaled` reads the scale
+/// of each target too, and `bias` has no best direction.
 pub fn builtin_metric_catalog() -> Result<BTreeMap<String, MetricSpec>> {
     let metrics = RegressionMetricKind::ALL.into_iter();
     metrics
-        .filter(|metric| !metric.needs_probabilities())
+        .filter(|metric| !metric.needs_probabilities() && metric.objective().is_some())
+        .filter(|metric| *metric != RegressionMetricKind::RmseScaled)
         .map(|metric| {
             let spec = builtin_metric_spec(metric.name())?;
             Ok((spec.metric_id.clone(), spec))
@@ -1193,7 +1196,7 @@ pub(crate) fn builtin_metric_spec(name: &str) -> Result<MetricSpec> {
             Some(metric) if metric.is_regression() => (
                 BTreeSet::from([LearningTaskKind::Regression]),
                 PredictionKind::RegressionPoint,
-                metric.objective(),
+                metric.ranking_objective()?,
             ),
             Some(metric) if !metric.needs_probabilities() => (
                 BTreeSet::from([
@@ -1201,7 +1204,7 @@ pub(crate) fn builtin_metric_spec(name: &str) -> Result<MetricSpec> {
                     LearningTaskKind::MulticlassClassification,
                 ]),
                 PredictionKind::ClassLabel,
-                metric.objective(),
+                metric.ranking_objective()?,
             ),
             _ => return contract_error(format!("missing `dagml.metric.{name}@1` catalog entry")),
         },
@@ -1448,7 +1451,7 @@ mod tests {
         assert!(losses.values().all(|spec| spec.validate().is_ok()));
 
         let metrics = builtin_metric_catalog().unwrap();
-        assert_eq!(metrics.len(), 32);
+        assert_eq!(metrics.len(), 34);
         assert_eq!(
             metrics["dagml.metric.rmse@1"].objective,
             MetricObjective::Minimize

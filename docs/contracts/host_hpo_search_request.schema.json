@@ -22,42 +22,9 @@
       "maximum": 4294967295
     },
     "metric": {
-      "enum": [
-        "mse",
-        "rmse",
-        "mae",
-        "r2",
-        "accuracy",
-        "balanced_accuracy",
-        "f1",
-        "mape",
-        "median_ae",
-        "max_error",
-        "explained_variance",
-        "sep",
-        "rpd",
-        "pearson_r",
-        "spearman_r",
-        "nrmse",
-        "nmse",
-        "nmae",
-        "consistency",
-        "precision",
-        "precision_micro",
-        "precision_macro",
-        "recall",
-        "recall_micro",
-        "recall_macro",
-        "f1_micro",
-        "f1_macro",
-        "specificity",
-        "matthews_corrcoef",
-        "cohen_kappa",
-        "jaccard",
-        "hamming_loss",
-        "roc_auc",
-        "log_loss"
-      ]
+      "description": "The name of a metric of this library, or of one that the host registers.",
+      "type": "string",
+      "minLength": 1
     },
     "direction": {
       "enum": [

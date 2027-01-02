@@ -76,7 +76,7 @@
         "target_names": { "type": "array", "items": { "type": "string" } },
         "metrics": { "type": "object", "additionalProperties": { "type": "number" } },
         "metric_profile": {"enum": [null, "regression_report.population_rmse_ratios.v1", "classification_report.binary_targets.v1"]},
-        "undefined_metrics": {"type": "object", "additionalProperties": false, "properties": {"r2": {"const": "constant_target"}, "rpd": {"const": "zero_rmse"}, "rpiq": {"const": "zero_rmse"}}},
+        "undefined_metrics": {"description": "Why a requested score has no value. A reporting profile has its own codes.", "type": "object", "propertyNames": {"pattern": "\\S"}, "additionalProperties": {"type": "string", "pattern": "\\S"}},
         "grouping_key": {
           "$ref": "#/$defs/aggregation_grouping_key"
         }
@@ -99,8 +99,8 @@
             }
           }
         },
-        {"if": {"required": ["undefined_metrics"], "properties": {"undefined_metrics": {"minProperties": 1}}}, "then": {"required": ["metric_profile"], "properties": {"metric_profile": {"const": "regression_report.population_rmse_ratios.v1"}}}},
-        {"if": {"required": ["metric_profile"], "properties": {"metric_profile": {"const": "regression_report.population_rmse_ratios.v1"}}}, "then": {"properties": {"metrics": {"required": ["rmse"]}}}},
+        {"if": {"properties": {"metrics": {"maxProperties": 0}}}, "then": {"required": ["undefined_metrics"], "properties": {"undefined_metrics": {"minProperties": 1}}}},
+        {"if": {"required": ["metric_profile"], "properties": {"metric_profile": {"const": "regression_report.population_rmse_ratios.v1"}}}, "then": {"properties": {"metrics": {"required": ["rmse"]}, "undefined_metrics": {"additionalProperties": false, "properties": {"r2": {"const": "constant_target"}, "rpd": {"const": "zero_rmse"}, "rpiq": {"const": "zero_rmse"}}}}}},
         {
           "if": {"required": ["metric_profile"], "properties": {"metric_profile": {"const": "classification_report.binary_targets.v1"}}},
           "then": {
@@ -108,6 +108,7 @@
             "properties": {
               "level": {"const": "sample"},
               "target_domain": {"type": "null"},
+              "undefined_metrics": {"maxProperties": 0},
               "row_count": {"minimum": 1},
               "target_width": {"minimum": 2},
               "target_names": {"minItems": 2, "uniqueItems": true, "items": {"pattern": "\\S"}},

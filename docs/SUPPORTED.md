@@ -22,7 +22,7 @@ indicates no standalone route documented here.
 | Export or inspect lineage and provenance | Supported | See shipped header | Supported, RO-Crate/PROV/OpenLineage export | See shipped facade | See shipped declarations | Via CLI | Via CLI |
 | Execute CV → REFIT → PREDICT | Supported for admitted host/controller profiles | Supported for admitted profiles | Supported for admitted adapters | Supported for admitted profiles | Supported for admitted profiles | Via named CLI wrapper | Conformance, named adapter profiles |
 | Cold replay | Supported for admitted native/host profiles | Supported for admitted contracts | Supported with exact host sidecars/handles | Supported for admitted native/host profiles | Supported for admitted profiles | Via CLI with host sidecars | Conformance, named adapter profiles |
-| Native Results Parquet read/write | Supported, `dag-ml-results` | — | See CLI commands | Supported | — | — | — |
+| Results of a run (columns, scores, Parquet files) | Supported, `dag-ml-results` | — | — | — | — | — | — |
 | EXPLAIN through host adapters | Experimental | Experimental | Experimental | Experimental | Experimental | — | — |
 
 The source references are the [C ABI](ABI.md), [training contracts](TRAINING_CONTRACTS.md),

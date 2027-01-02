@@ -180,9 +180,10 @@ def test_leave_one_out_never_compares_the_r2_of_single_rows() -> None:
     truth, predicted = numpy.array(TRUTH), numpy.array(PREDICTED)
     folds = [[row] for row in range(len(SAMPLES))]
     model = _Model()
-    with pytest.raises(dag_ml.DagMlError, match="has 1 row: .* use `rmse`"):
+    with pytest.raises(dag_ml.DagMlError, match="undefined in the fold `fold:0` .*name another"):
         _search("r2", model, folds=folds, reduction="mean")
-    assert model.candidates == []
+    # Each trial fails alone, and the search has no trial to choose.
+    assert set(model.candidates) == {0, 1, 2}
     # The other scores of one row are defined, and so is the R2 of all rows together.
     expected = [numpy.abs(truth - row).mean() for row in predicted]
     reduced = _search(
@@ -205,11 +206,10 @@ def test_leave_one_specimen_out_never_compares_the_r2_of_a_constant_truth() -> N
     model = _Model(truth)
     with pytest.raises(
         dag_ml.DagMlError,
-        match="`fold:0`, which has 3 rows but a single true value.* use `rmse`",
+        match="in the fold `fold:0` .*all the measured values are equal",
     ):
         _search("r2", model, folds=folds, reduction="mean")
-    # The true values are known after the folds of the first candidate only.
-    assert set(model.candidates) == {0}
+    assert set(model.candidates) == {0, 1, 2}
 
     def rmse(rows: Any, row: Any) -> float:
         return float(numpy.sqrt(((truth[rows] - row[rows]) ** 2).mean()))

@@ -70,8 +70,7 @@ impl TrainingOutcome {
                     .for_output(&predictions.producer_node, &predictions.producer_port)
                     .0
             } else {
-                let further = kinds.further.iter();
-                SCORE_METRICS.iter().chain(further).copied().collect()
+                kinds.further.after(SCORE_METRICS)
             };
             let rescored = crate::metrics::score_aggregate_block(
                 predictions,
@@ -136,8 +135,10 @@ impl TrainingOutcome {
             })
             .collect::<Vec<_>>();
         let selected = self.score_set.selection_metric.as_deref();
-        let mut kinds = crate::runtime::training_score_kinds(graph, &outputs)
-            .selecting(selected.and_then(RegressionMetricKind::from_name));
+        let mut kinds = crate::runtime::training_score_kinds(graph, &outputs);
+        if let Some(metric) = selected.and_then(RegressionMetricKind::from_name) {
+            kinds = kinds.selecting(&metric.into());
+        }
         kinds.bind_classification_report(graph)?;
         // A stacked classifier's base models are absent from the public output
         // bindings. Recover their metric family from the same signed operator or
@@ -245,8 +246,7 @@ impl TrainingOutcome {
                     .for_output(&predictions.producer_node, &predictions.producer_port)
                     .0
             } else {
-                let further = kinds.further.iter();
-                SCORE_METRICS.iter().chain(further).copied().collect()
+                kinds.further.after(SCORE_METRICS)
             };
             let rescored = crate::metrics::score_aggregate_block(
                 predictions,
@@ -467,14 +467,7 @@ impl TrainingOutcome {
         artifact_load_mode: ArtifactLoadMode,
     ) -> Result<PortablePredictorPackage> {
         self.verify_signature()?;
-        let mut template = PredictorTemplate {
-            graph: self.effective_plan.graph_plan.graph.clone(),
-            campaign: self.effective_plan.campaign.clone(),
-            controller_manifests: self.effective_plan.controller_manifests.clone(),
-            template_fingerprint: zero_fingerprint(),
-        };
-        template.template_fingerprint = template.compute_fingerprint()?;
-
+        let template = PredictorTemplate::of_plan(&self.effective_plan)?;
         let output_bindings = self
             .outputs
             .iter()
@@ -511,7 +504,7 @@ impl TrainingOutcome {
             output_bindings,
             run_output_bindings: Vec::new(),
             predictor_node_ids,
-            training_influence: self.training_influence.clone(),
+            training_influence: Some(self.training_influence.clone()),
             data_identities: self.data_identities.clone(),
             fitted_artifact_mode,
             artifact_bindings,
@@ -974,11 +967,11 @@ impl TrainingOutcome {
                 "training outcome SELECT decision metadata is inconsistent with selected output",
             );
         }
-        RegressionMetricKind::resolve_for_prediction_kind(
-            &decision.metric_name,
-            decision.objective,
-            selected_output.binding.prediction_kind,
-        )?;
+        let ranking = SelectionMetric {
+            name: decision.metric_name.clone(),
+            objective: decision.objective,
+        };
+        ranking.admit(selected_output.binding.prediction_kind)?;
         let mut source_producers = BTreeMap::new();
         if let Some((union, models)) = operator_union {
             let order = union
@@ -1168,10 +1161,7 @@ impl TrainingOutcome {
         let reconstructed = crate::selection::rank_candidates(
             &SelectionPolicy {
                 id: decision.policy_id.clone(),
-                metric: SelectionMetric {
-                    name: decision.metric_name.clone(),
-                    objective: decision.objective,
-                },
+                metric: ranking,
                 required_metric_level: decision.metric_level,
                 require_finite: true,
                 evaluation_scope: decision.evaluation_scope,
@@ -1195,8 +1185,9 @@ impl TrainingOutcome {
     }
 
     /// The score that ranks a variant when the comparison leaves the rows `left` out. A score by
-    /// independent unit needs the relations of the data, which an outcome does not hold: it is
-    /// the one of the decision.
+    /// independent unit needs the relations of the data, `rmse_scaled` needs the scales and a
+    /// metric of the host needs the host. An outcome holds none of them: the score is the one of
+    /// the decision.
     fn compared_report(
         decision: &SelectionDecision,
         mut report: RegressionMetricReport,
@@ -1205,10 +1196,15 @@ impl TrainingOutcome {
         averages: &[OofAverageBlock],
         score: Option<f64>,
     ) -> Result<RegressionMetricReport> {
-        if report.level != PredictionLevel::Sample {
-            report.metrics.extend(score.map(|value| (decision.metric_name.clone(), value)));
+        let metric = RegressionMetricKind::from_name(&decision.metric_name);
+        let metric = metric.filter(|metric| *metric != RegressionMetricKind::RmseScaled);
+        let Some(metric) = metric.filter(|_| report.level == PredictionLevel::Sample) else {
+            if let Some(value) = score {
+                report.undefined_metrics.remove(&decision.metric_name);
+                report.metrics.insert(decision.metric_name.clone(), value);
+            }
             return Ok(report);
-        }
+        };
         let average = averages.iter().find(|average| {
             let own = &average.predictions;
             own.level == report.level
@@ -1216,15 +1212,13 @@ impl TrainingOutcome {
                 && own.producer_port == report.producer_port
                 && own.fold_id == report.fold_id
         });
-        let (Some(average), Some(metric)) = (
-            average,
-            RegressionMetricKind::from_name(&decision.metric_name),
-        ) else {
+        let Some(average) = average else {
             return contract_error("a compared variant has no predictions for the common rows");
         };
         let binary = crate::runtime::ScoreMetrics::Typed(kinds)
             .binary_targets(&average.predictions.producer_node);
-        crate::runtime::score_without_rows(average, left, metric, binary, None)
+        let scoring = crate::metrics::Scoring::from(&[metric][..]);
+        crate::runtime::score_without_rows(average, left, &scoring, binary, None)
     }
 
     fn validate_refit(&self) -> Result<()> {

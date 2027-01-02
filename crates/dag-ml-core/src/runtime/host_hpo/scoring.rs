@@ -30,7 +30,7 @@ fn host_hpo_score(
             if fold_scores
                 .insert(
                     fold.as_str().to_owned(),
-                    host_hpo_metric(report, request.objective_name())?,
+                    report.trial_score(request.objective_name())?,
                 )
                 .is_some()
             {
@@ -67,26 +67,11 @@ fn host_hpo_score(
             ));
         };
         Ok((
-            host_hpo_metric(report, request.objective_name())?,
+            report.trial_score(request.objective_name())?,
             fold_scores,
             (*report).clone().into_candidate_score(variant.as_str())?,
         ))
     }
-}
-
-fn host_hpo_metric(
-    report: &crate::metrics::RegressionMetricReport,
-    metric: &str,
-) -> Result<f64> {
-    report.refuse_undefined_fold_r2(metric)?;
-    report
-        .metrics
-        .get(metric)
-        .copied()
-        .filter(|score| score.is_finite())
-        .ok_or_else(|| {
-            DagMlError::RuntimeValidation("host HPO has no finite requested metric".into())
-        })
 }
 
 pub(super) fn reduce_host_hpo_fold_scores(

@@ -58,7 +58,7 @@ use dag_ml_core::{
     DataViewReceipt, DataViewRequest, ExecutionPlan, ExplicitPhaseDataProvider,
     ExternalDataPlanEnvelope, HandleKind, HandleRef, InMemoryArtifactStore, InMemoryDataProvider,
     NodeResult, NodeTask, Phase, PredictCohort, RegressionMetricKind, RunContext, RunId,
-    RuntimeController, RuntimeControllerRegistry, RuntimeDataProvider, SampleId, Relations, SampleRelationSet,
+    RuntimeController, RuntimeControllerRegistry, RuntimeDataProvider, SampleId, Relations,
     SequentialScheduler, TerminalPredictionReplay, TerminalPredictionSelector,
     TrainingDataIdentity, TrainingLossRoleReference, TrainingResourceLimits,
 };
@@ -148,7 +148,7 @@ pub fn execute_phase_in_process(
     let training_sample_ids = match (phase, training_sample_ids) {
         (Phase::Refit, Some(ids)) => {
             let ids = ids.into_iter().map(dag_ml_core::SampleId::new)
-                .collect::<dag_ml_core::Result<Vec<_>>>().map_err(py_core_error)?;
+                .collect::<Result<Vec<_>, _>>().map_err(py_core_error)?;
             Some(ids)
         }
         (Phase::Refit, None) => return Err(py_core_error(CoreDagMlError::RuntimeValidation(
@@ -1035,6 +1035,14 @@ impl<I: RuntimeDataProvider> RuntimeDataProvider for PyViewDataProvider<I> {
         binding: &DataBinding,
     ) -> dag_ml_core::Result<Option<TrainingDataIdentity>> {
         self.inner.training_data_identity(binding)
+    }
+
+    fn training_targets(
+        &self,
+        binding: &DataBinding,
+        samples: &[SampleId],
+    ) -> dag_ml_core::Result<Option<dag_ml_core::TrainingTargets>> {
+        self.inner.training_targets(binding, samples)
     }
 
     fn coordinator_relations(
@@ -2428,7 +2436,7 @@ mod tests {
         OperatorVariantModel, Phase, PredictCohort, PredictCohortRole, PredictionBlock,
         PredictionLevel, PredictionPartition, PredictionUnitId, RegressionMetricKind,
         RegressionTargetBlock, RunId, RuntimeController, RuntimeControllerRegistry, SampleId,
-        Relations, SampleRelationSet,
+        Relations,
     };
 
     use super::*;
@@ -2666,14 +2674,14 @@ mod tests {
                             partition: PredictionPartition::Validation,
                             fold_id: task.fold_id.clone(),
                             sample_ids: vec![sample_id.clone()],
-                            values: vec![vec![y_true + offset]],
+                            values: vec![vec![y_true + offset]].into(),
                             target_names: vec!["y".to_string()],
                         });
                         regression_targets.push(RegressionTargetBlock {
                             validity_masks: None,
                             level: PredictionLevel::Sample,
                             unit_ids: vec![PredictionUnitId::Sample(sample_id)],
-                            values: vec![vec![y_true]],
+                            values: vec![vec![y_true]].into(),
                             target_names: vec!["y".to_string()],
                         });
                     }
@@ -2685,7 +2693,7 @@ mod tests {
                         partition: PredictionPartition::Final,
                         fold_id: None,
                         sample_ids: vec![SampleId::new("s1").unwrap()],
-                        values: vec![vec![1.0]],
+                        values: vec![vec![1.0]].into(),
                         target_names: vec!["y".to_string()],
                     });
                 }
@@ -3376,7 +3384,7 @@ mod tests {
                     partition: PredictionPartition::Validation,
                     fold_id: task.fold_id.clone(),
                     sample_ids: sample_ids.clone(),
-                    values: vec![vec![cv_value]; sample_ids.len()],
+                    values: vec![vec![cv_value]; sample_ids.len()].into(),
                     target_names: vec!["y".to_string()],
                 }],
                 Phase::Predict | Phase::Refit
@@ -3392,7 +3400,7 @@ mod tests {
                         partition: PredictionPartition::Final,
                         fold_id: None,
                         sample_ids: sample_ids.clone(),
-                        values: vec![vec![0.0]; sample_ids.len()],
+                        values: vec![vec![0.0]; sample_ids.len()].into(),
                         target_names: vec!["y".to_string()],
                     }]
                 }
@@ -3412,7 +3420,7 @@ mod tests {
                     values: vec![
                         vec![if self.explicit_phase { 1.0 } else { 0.0 }];
                         sample_ids.len()
-                    ],
+                    ].into(),
                     target_names: vec!["y".to_string()],
                 }]
             } else {

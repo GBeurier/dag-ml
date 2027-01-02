@@ -1,13 +1,37 @@
-//! The scores that a run computes only when its selection names one, and that a reader computes
-//! from the stored predictions. Each value follows scikit-learn; `bias`, `sep`, `rpd` and the
-//! errors divided by a spread follow their definition. A score without a value, for example the
-//! correlation of a constant, is not a number.
+//! The scorer: one definition of each metric, for the selection, the stored scores, the predictions
+//! of a user, the reports and the charts. Each value follows scikit-learn where it has the metric;
+//! `bias`, `sep`, the ratios and the errors divided by a spread follow their definition.
 
+use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
-use super::{probability_score, total_sum_of_squares};
+use super::{probability_score, HostMetric, RegressionMetricKind};
 
-pub(crate) type Scores = BTreeMap<&'static str, f64>;
+/// Why a score has no value. The text is for people.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Undefined(pub String);
+
+/// Every reason that this crate gives for a score without a value. A class that the model never
+/// predicts has a precision of 0 in the means over the classes, as in scikit-learn.
+pub mod reason {
+    pub const NO_ROW: &str = "no row has a measured value";
+    pub const CONSTANT_TRUTH: &str = "all the measured values are equal";
+    pub const CONSTANT_COLUMN: &str = "all the measured values or all the predictions are equal";
+    pub const EQUAL_ERRORS: &str = "all the errors are equal, so they have no dispersion";
+    pub const NO_ERROR: &str = "the predictions are exact, so there is no error to divide by";
+    pub const NO_SCALE: &str =
+        "the training samples have no standard deviation of this target to divide by";
+    pub const ONE_CLASS: &str = "only one class is measured, or predicted";
+    pub const NO_NEGATIVE: &str = "no row has the negative class";
+    pub const NO_PROBABILITIES: &str = "the model gives no probabilities of the classes";
+    pub const UNKNOWN_CLASS: &str = "a measured class has no probability";
+    pub const TOO_LARGE: &str = "its value is too large for a number";
+}
+
+fn undefined<T>(reason: &str) -> Result<T, Undefined> {
+    Err(Undefined(reason.into()))
+}
 
 /// The rows of one prediction, target after target in each row.
 #[derive(Clone, Copy, Debug)]
@@ -21,115 +45,371 @@ pub struct ScoredRows<'a> {
     pub class_labels: Option<&'a [f64]>,
     /// The class probabilities of each row. One column is the probability of the second class.
     pub probabilities: &'a [f64],
+    /// The divisor of each target for `rmse_scaled`, from [`target_scales`].
+    pub scales: Option<&'a [f64]>,
 }
 
 impl ScoredRows<'_> {
-    /// The scores beside `mse`, `rmse`, `mae`, `r2`, `accuracy`, `balanced_accuracy` and `f1`,
-    /// which every run stores. The score of several targets is the mean of theirs. A score
-    /// without a value is absent.
-    pub fn further_scores(&self) -> BTreeMap<String, f64> {
-        let width = self.width.max(1);
-        let mut sums = Scores::new();
-        for target in 0..width {
-            let cells = (target..self.truth.len().min(self.predicted.len())).step_by(width);
-            let cells = cells.filter(|cell| self.mask.is_none_or(|mask| mask[*cell]));
-            let (truth, predicted): (Vec<_>, Vec<_>) = cells
-                .map(|cell| (self.truth[cell], self.predicted[cell]))
-                .unzip();
-            let scores = match self.class_labels {
-                Some(labels) => class_scores(&truth, &predicted, labels),
-                None => regression_scores(&truth, &predicted),
-            };
-            for (name, score) in scores {
-                *sums.entry(name).or_default() += score / width as f64;
+    /// The score of one target (`Some`) or of all of them together (`None`), which is the mean of
+    /// theirs. A target without a score leaves the mean without a value: the targets that count
+    /// never change silently.
+    pub fn score(
+        &self,
+        metric: RegressionMetricKind,
+        target: Option<usize>,
+    ) -> Result<f64, Undefined> {
+        Scorer::new(*self).score(metric, target)
+    }
+
+    /// [`Self::score`] for several metrics and targets, in one reading of the rows.
+    pub fn scores(
+        &self,
+        asked: &[(RegressionMetricKind, Option<usize>)],
+    ) -> Vec<Result<f64, Undefined>> {
+        let scorer = Scorer::new(*self);
+        let scores = asked.iter();
+        let scores = scores.map(|(metric, target)| scorer.score(*metric, *target));
+        scores.collect()
+    }
+
+    /// The score of a metric of the host. All the targets together give it the rows in which each
+    /// target has a measured value.
+    pub fn score_by(
+        &self,
+        metric: &dyn HostMetric,
+        target: Option<usize>,
+    ) -> Result<f64, Undefined> {
+        Scorer::new(*self).score_by(metric, target)
+    }
+}
+
+/// The population standard deviation of the measured values of each target: the divisors of
+/// `rmse_scaled`. They come from the training samples that the run declares, before any candidate.
+/// A target with fewer than two values, or with equal ones, has 0, and then no scaled score.
+pub fn target_scales(truth: &[f64], mask: Option<&[bool]>, width: usize) -> Vec<f64> {
+    let column = |target| Column::new(truth, truth, mask, width, target);
+    let scales = (0..width).map(|target| {
+        let values = column(target).truth;
+        match values.is_empty() {
+            true => 0.0,
+            false => (Sums::of(values.iter().copied()).spread / values.len() as f64).sqrt(),
+        }
+    });
+    scales.collect()
+}
+
+/// The mean of the scores of the targets.
+pub(crate) fn mean_of_targets(scores: &[Result<f64, Undefined>]) -> Result<f64, Undefined> {
+    let mut sum = 0.0;
+    for (target, score) in scores.iter().enumerate() {
+        match score {
+            Ok(score) => sum += score,
+            Err(reason) if scores.len() == 1 => return Err(reason.clone()),
+            Err(Undefined(reason)) => {
+                return Err(Undefined(format!("target {}: {reason}", target + 1)))
             }
         }
-        if width == 1 {
-            sums.extend(self.probability_scores());
+    }
+    finite(sum / scores.len() as f64)
+}
+
+fn finite(score: f64) -> Result<f64, Undefined> {
+    match score.is_finite() {
+        true => Ok(score),
+        false => undefined(reason::TOO_LARGE),
+    }
+}
+
+/// The rows of one target that have a measured value.
+struct Column<'a> {
+    truth: Cow<'a, [f64]>,
+    predicted: Cow<'a, [f64]>,
+    /// What several metrics need is computed once, when the first one asks for it.
+    measured: OnceCell<Sums>,
+    errors: OnceCell<Sums>,
+    classes: OnceCell<Classes>,
+}
+
+impl<'a> Column<'a> {
+    fn new(
+        truth: &'a [f64],
+        predicted: &'a [f64],
+        mask: Option<&[bool]>,
+        width: usize,
+        target: usize,
+    ) -> Self {
+        let known = |cell: &usize| mask.is_none_or(|mask| mask[*cell]);
+        let read = |values: &'a [f64]| match (width, mask) {
+            (1, None) => Cow::Borrowed(values),
+            _ => {
+                let cells = (target..values.len()).step_by(width).filter(known);
+                Cow::Owned(cells.map(|cell| values[cell]).collect())
+            }
+        };
+        Self {
+            truth: read(truth),
+            predicted: read(predicted),
+            measured: OnceCell::new(),
+            errors: OnceCell::new(),
+            classes: OnceCell::new(),
         }
-        let defined = sums.into_iter().filter(|(_, score)| score.is_finite());
-        defined.map(|(name, score)| (name.into(), score)).collect()
+    }
+}
+
+/// The rows of each target, read once for all the scores of a report.
+pub(crate) struct Scorer<'a> {
+    rows: ScoredRows<'a>,
+    columns: Vec<Column<'a>>,
+}
+
+impl<'a> Scorer<'a> {
+    pub(crate) fn new(rows: ScoredRows<'a>) -> Self {
+        let column =
+            |target| Column::new(rows.truth, rows.predicted, rows.mask, rows.width, target);
+        Self {
+            rows,
+            columns: (0..rows.width).map(column).collect(),
+        }
     }
 
-    fn probability_scores(&self) -> Scores {
-        let labels = self.class_labels.unwrap_or_default();
-        let rows = self.truth.len();
-        if rows == 0 || self.probabilities.is_empty() {
-            return Scores::new();
-        }
-        let columns = self.probabilities.len() / rows;
-        let full = self
-            .probabilities
-            .chunks(columns.max(1))
-            .map(|row| match row {
-                [second] if labels.len() == 2 => vec![1.0 - second, *second],
-                _ => row.to_vec(),
-            });
-        let full = full.collect::<Vec<_>>();
-        let known = |row: &usize| self.mask.is_none_or(|mask| mask[*row]);
-        let paired = (0..rows.min(full.len())).filter(known);
-        let paired = paired.map(|row| (full[row].as_slice(), self.truth[row]));
-        let paired = paired.collect::<Vec<_>>();
-        let score = |name| Some((name, probability_score(name, labels, &paired)?));
-        ["roc_auc", "log_loss"]
-            .into_iter()
-            .filter_map(score)
+    pub(crate) fn each_target(&self, metric: RegressionMetricKind) -> Vec<Result<f64, Undefined>> {
+        let targets = 0..self.columns.len();
+        targets
+            .map(|target| self.of_target(metric, target))
             .collect()
     }
+
+    fn score(&self, metric: RegressionMetricKind, target: Option<usize>) -> Result<f64, Undefined> {
+        match target {
+            Some(target) => self.of_target(metric, target),
+            None => mean_of_targets(&self.each_target(metric)),
+        }
+    }
+
+    fn of_target(&self, metric: RegressionMetricKind, target: usize) -> Result<f64, Undefined> {
+        let column = &self.columns[target];
+        if column.truth.is_empty() {
+            return undefined(reason::NO_ROW);
+        }
+        if metric.needs_probabilities() {
+            return self.probability(metric);
+        }
+        if metric.is_regression() {
+            let scale = self
+                .rows
+                .scales
+                .and_then(|scales| scales.get(target).copied());
+            return column.score(metric, scale).and_then(finite);
+        }
+        let classes = column
+            .classes
+            .get_or_init(|| Classes::count(&column.truth, &column.predicted));
+        classes.score(metric, self.rows.class_labels.unwrap_or_default())
+    }
+
+    pub(crate) fn score_by(
+        &self,
+        metric: &dyn HostMetric,
+        target: Option<usize>,
+    ) -> Result<f64, Undefined> {
+        let ScoredRows {
+            truth,
+            mask,
+            predicted,
+            width,
+            ..
+        } = self.rows;
+        let (truth, predicted, width) = match (target, mask) {
+            (Some(target), _) => {
+                let column = &self.columns[target];
+                (column.truth.clone(), column.predicted.clone(), 1)
+            }
+            (None, None) => (Cow::Borrowed(truth), Cow::Borrowed(predicted), width),
+            (None, Some(mask)) => {
+                let rows = truth.chunks(width).zip(predicted.chunks(width));
+                let rows = rows.zip(mask.chunks(width));
+                let known = rows.filter(|(_, mask)| mask.iter().all(|known| *known));
+                let (truth, predicted): (Vec<_>, Vec<_>) = known.map(|(row, _)| row).unzip();
+                (truth.concat().into(), predicted.concat().into(), width)
+            }
+        };
+        if truth.is_empty() {
+            return undefined(reason::NO_ROW);
+        }
+        match metric.score(&truth, &predicted, width) {
+            Ok(score) if score.is_finite() => Ok(score),
+            Ok(score) => Err(Undefined(format!("`{}` gives {score}", metric.name()))),
+            Err(message) => Err(Undefined(message)),
+        }
+    }
+
+    fn probability(&self, metric: RegressionMetricKind) -> Result<f64, Undefined> {
+        let ScoredRows {
+            truth,
+            mask,
+            probabilities,
+            ..
+        } = self.rows;
+        let labels = self.rows.class_labels.unwrap_or_default();
+        let columns = probabilities.len() / truth.len();
+        if columns == 0 || self.rows.width != 1 {
+            return undefined(reason::NO_PROBABILITIES);
+        }
+        let both;
+        let (cells, columns) = if columns == 1 && labels.len() == 2 {
+            let pairs = probabilities
+                .iter()
+                .flat_map(|second| [1.0 - second, *second]);
+            both = pairs.collect::<Vec<_>>();
+            (both.as_slice(), 2)
+        } else {
+            (probabilities, columns)
+        };
+        let rows = cells.chunks(columns).zip(truth).enumerate();
+        let rows = rows.filter(|(row, _)| mask.is_none_or(|mask| mask[*row]));
+        let rows = rows
+            .map(|(_, (row, class))| (row, *class))
+            .collect::<Vec<_>>();
+        probability_score(metric.name(), labels, &rows).ok_or_else(|| {
+            let one_class = rows.iter().all(|row| row.1 == rows[0].1);
+            let reason = match one_class && metric == RegressionMetricKind::RocAuc {
+                true => reason::ONE_CLASS,
+                false => reason::UNKNOWN_CLASS,
+            };
+            Undefined(reason.into())
+        })
+    }
 }
 
-/// The scores of one numeric target.
-pub(super) fn regression_scores(truth: &[f64], predicted: &[f64]) -> Scores {
-    let count = truth.len() as f64;
-    let errors: Vec<f64> = predicted.iter().zip(truth).map(|(p, t)| p - t).collect();
-    let mean = |values: &mut dyn Iterator<Item = f64>| values.sum::<f64>() / count;
-    let mse = mean(&mut errors.iter().map(|error| error * error));
-    let mae = mean(&mut errors.iter().map(|error| error.abs()));
-    let ratios = errors.iter().zip(truth);
-    let mape = mean(&mut ratios.map(|(error, t)| error.abs() / t.abs().max(f64::EPSILON)));
-    let deviation = (total_sum_of_squares(truth) / count).sqrt();
-    let sep = (total_sum_of_squares(&errors) / count).sqrt();
-    let mut sizes: Vec<f64> = errors.iter().map(|error| error.abs()).collect();
-    sizes.sort_by(f64::total_cmp);
-    let middle = |at: usize| sizes.get(at).copied().unwrap_or(f64::NAN);
-    let range = truth.iter().copied().fold(f64::NEG_INFINITY, f64::max)
-        - truth.iter().copied().fold(f64::INFINITY, f64::min);
-    Scores::from([
-        ("mape", mape),
-        (
-            "median_ae",
-            (middle(sizes.len().saturating_sub(1) / 2) + middle(sizes.len() / 2)) / 2.0,
-        ),
-        ("max_error", middle(sizes.len().saturating_sub(1))),
-        (
-            "explained_variance",
-            match (deviation == 0.0, sep == 0.0) {
-                (true, exact) => f64::from(u8::from(exact)),
-                _ => 1.0 - (sep / deviation).powi(2),
-            },
-        ),
-        ("bias", mean(&mut errors.iter().copied())),
-        ("sep", sep),
-        ("rpd", deviation / sep),
-        ("pearson_r", correlation(truth, predicted)),
-        ("spearman_r", correlation(&ranks(truth), &ranks(predicted))),
-        ("nrmse", mse.sqrt() / range),
-        ("nmse", mse / deviation.powi(2)),
-        ("nmae", mae / range),
-        ("consistency", 1.0 - mse.sqrt() / deviation),
-    ])
+/// The sums over the measured values of a target, or over its errors.
+struct Sums {
+    sum: f64,
+    squares: f64,
+    absolute: f64,
+    smallest: f64,
+    largest: f64,
+    /// The sum of squares around the mean. It is exactly zero for equal values, whose rounded
+    /// mean can differ from them, as with 0.1.
+    spread: f64,
 }
 
-fn correlation(left: &[f64], right: &[f64]) -> f64 {
+impl Sums {
+    fn of(values: impl Iterator<Item = f64> + Clone) -> Self {
+        let mut all = Self {
+            sum: 0.0,
+            squares: 0.0,
+            absolute: 0.0,
+            smallest: f64::INFINITY,
+            largest: f64::NEG_INFINITY,
+            spread: 0.0,
+        };
+        let first = values.clone().next();
+        let (mut count, mut equal) = (0.0, true);
+        for value in values.clone() {
+            count += 1.0;
+            equal &= Some(value) == first;
+            all.sum += value;
+            all.squares += value * value;
+            all.absolute += value.abs();
+            all.smallest = all.smallest.min(value);
+            all.largest = all.largest.max(value);
+        }
+        if !equal {
+            let mean = all.sum / count;
+            let squares = values.map(|value| (value - mean) * (value - mean));
+            all.spread = squares.sum();
+        }
+        all
+    }
+}
+
+impl Column<'_> {
+    /// The score of a numeric target, over at least one row.
+    fn score(&self, metric: RegressionMetricKind, scale: Option<f64>) -> Result<f64, Undefined> {
+        use RegressionMetricKind::*;
+        let (truth, predicted) = (&self.truth[..], &self.predicted[..]);
+        let count = truth.len() as f64;
+        let each_error = || predicted.iter().zip(truth).map(|(p, t)| p - t);
+        let errors = || self.errors.get_or_init(|| Sums::of(each_error()));
+        let measured = || {
+            let values = truth.iter().copied();
+            self.measured.get_or_init(|| Sums::of(values))
+        };
+        let mse = || errors().squares / count;
+        let rmse = || mse().sqrt();
+        let mae = || errors().absolute / count;
+        let deviation = || (measured().spread / count).sqrt();
+        let sep = || (errors().spread / count).sqrt();
+        let range = || measured().largest - measured().smallest;
+        let over = |value: f64, divisor: f64, reason: &str| match divisor == 0.0 {
+            true => undefined(reason),
+            false => Ok(value / divisor),
+        };
+        let constant = reason::CONSTANT_TRUTH;
+        Ok(match metric {
+            Mse => mse(),
+            Rmse => rmse(),
+            RmseScaled => over(rmse(), scale.unwrap_or(0.0), reason::NO_SCALE)?,
+            Mae => mae(),
+            R2 => 1.0 - over(errors().squares, measured().spread, constant)?,
+            Mape => {
+                let ratios = each_error().zip(truth);
+                let ratios = ratios.map(|(error, t)| error.abs() / t.abs().max(f64::EPSILON));
+                ratios.sum::<f64>() / count
+            }
+            MedianAe => quantile(&sorted(each_error().map(f64::abs)), 0.5),
+            MaxError => errors().largest.max(-errors().smallest),
+            ExplainedVariance => 1.0 - over(sep(), deviation(), constant)?.powi(2),
+            Bias => errors().sum / count,
+            Sep => sep(),
+            Rpd => over(deviation(), sep(), reason::EQUAL_ERRORS)?,
+            RpdRmse => over(deviation(), rmse(), reason::NO_ERROR)?,
+            Rpiq => {
+                let truth = sorted(truth.iter().copied());
+                let spread = quantile(&truth, 0.75) - quantile(&truth, 0.25);
+                over(spread, rmse(), reason::NO_ERROR)?
+            }
+            PearsonR => correlation(truth, predicted, measured())?,
+            SpearmanR => {
+                let (truth, predicted) = (ranks(truth), ranks(predicted));
+                correlation(&truth, &predicted, &Sums::of(truth.iter().copied()))?
+            }
+            Nrmse => over(rmse(), range(), constant)?,
+            Nmse => over(mse(), deviation().powi(2), constant)?,
+            Nmae => over(mae(), range(), constant)?,
+            Consistency => 1.0 - over(rmse(), deviation(), constant)?,
+            _ => unreachable!("`{}` scores classes", metric.name()),
+        })
+    }
+}
+
+fn sorted(values: impl Iterator<Item = f64>) -> Vec<f64> {
+    let mut values = values.collect::<Vec<_>>();
+    values.sort_by(f64::total_cmp);
+    values
+}
+
+/// Linear interpolation at the place `(n - 1) * part` of sorted values.
+fn quantile(sorted: &[f64], part: f64) -> f64 {
+    let place = (sorted.len() - 1) as f64 * part;
+    let (low, high) = (
+        sorted[place.floor() as usize],
+        sorted[place.ceil() as usize],
+    );
+    low + (high - low) * place.fract()
+}
+
+fn correlation(left: &[f64], right: &[f64], of_left: &Sums) -> Result<f64, Undefined> {
+    let of_right = Sums::of(right.iter().copied());
+    let spread = of_left.spread.sqrt() * of_right.spread.sqrt();
+    if spread == 0.0 {
+        return undefined(reason::CONSTANT_COLUMN);
+    }
     let count = left.len() as f64;
-    let means = [left, right].map(|values| values.iter().sum::<f64>() / count);
+    let means = [of_left.sum / count, of_right.sum / count];
     let shared = left.iter().zip(right);
     let shared: f64 = shared.map(|(l, r)| (l - means[0]) * (r - means[1])).sum();
-    let spread = total_sum_of_squares(left).sqrt() * total_sum_of_squares(right).sqrt();
-    match spread == 0.0 {
-        true => f64::NAN,
-        false => (shared / spread).clamp(-1.0, 1.0),
-    }
+    Ok((shared / spread).clamp(-1.0, 1.0))
 }
 
 /// The rank of each value; equal values share the mean of their ranks.
@@ -153,74 +433,116 @@ struct ClassCount {
     predicted: f64,
 }
 
-/// Scores use the observed and predicted classes. For specificity the model's
-/// class order also says which class is negative, or whether to use the mean.
-pub(super) fn class_scores(truth: &[f64], predicted: &[f64], labels: &[f64]) -> Scores {
-    let mut classes = BTreeMap::<i64, ClassCount>::new();
-    for (truth, predicted) in truth.iter().zip(predicted) {
-        let (truth, predicted) = (truth.round() as i64, predicted.round() as i64);
-        let class = classes.entry(truth).or_default();
-        class.support += 1.0;
-        class.hits += f64::from(u8::from(truth == predicted));
-        classes.entry(predicted).or_default().predicted += 1.0;
+/// The observed and predicted classes of one target.
+struct Classes {
+    counts: BTreeMap<i64, ClassCount>,
+    rows: f64,
+}
+
+impl Classes {
+    fn count(truth: &[f64], predicted: &[f64]) -> Self {
+        let mut counts = BTreeMap::<i64, ClassCount>::new();
+        for (truth, predicted) in truth.iter().zip(predicted) {
+            let (truth, predicted) = (truth.round() as i64, predicted.round() as i64);
+            let class = counts.entry(truth).or_default();
+            class.support += 1.0;
+            class.hits += f64::from(u8::from(truth == predicted));
+            counts.entry(predicted).or_default().predicted += 1.0;
+        }
+        Self {
+            counts,
+            rows: truth.len() as f64,
+        }
     }
-    let count = truth.len() as f64;
-    let ratio = |part: f64, whole: f64| if whole == 0.0 { 0.0 } else { part / whole };
-    let mean = |score: &dyn Fn(&ClassCount) -> f64| {
-        classes.values().map(score).sum::<f64>() / classes.len() as f64
-    };
-    let weighted = |score: &dyn Fn(&ClassCount) -> f64| {
-        let scores = classes.values().map(|class| class.support * score(class));
-        scores.sum::<f64>() / count
-    };
-    let precision = |class: &ClassCount| ratio(class.hits, class.predicted);
-    let recall = |class: &ClassCount| ratio(class.hits, class.support);
-    let f1 = |class: &ClassCount| ratio(2.0 * class.hits, class.support + class.predicted);
-    let jaccard =
-        |class: &ClassCount| ratio(class.hits, class.support + class.predicted - class.hits);
-    let specificity = |class: &ClassCount| {
-        let others = count - class.support;
-        ratio(others - (class.predicted - class.hits), others)
-    };
-    let hits: f64 = classes.values().map(|class| class.hits).sum();
-    let accuracy = hits / count;
-    let products = |left: fn(&ClassCount) -> f64, right: fn(&ClassCount) -> f64| {
-        classes
-            .values()
-            .map(|class| left(class) * right(class))
-            .sum::<f64>()
-    };
-    let chance = products(|class| class.support, |class| class.predicted);
-    let spread = |of: fn(&ClassCount) -> f64| count * count - products(of, of);
-    let spread = (spread(|class| class.support) * spread(|class| class.predicted)).sqrt();
-    let specificity = match labels {
-        [first, _] => classes.get(&(first.round() as i64)).map_or(0., recall),
-        [] | [_] if classes.len() == 2 => recall(classes.first_key_value().unwrap().1),
-        _ => mean(&specificity),
-    };
-    Scores::from([
-        ("precision", weighted(&precision)),
-        ("precision_micro", accuracy),
-        ("precision_macro", mean(&precision)),
-        ("recall", accuracy),
-        ("recall_micro", accuracy),
-        ("recall_macro", mean(&recall)),
-        ("f1_micro", accuracy),
-        ("f1_macro", mean(&f1)),
-        ("specificity", specificity),
-        ("matthews_corrcoef", ratio(hits * count - chance, spread)),
-        (
-            "cohen_kappa",
-            (hits * count - chance) / (count * count - chance),
-        ),
-        ("jaccard", weighted(&jaccard)),
-        ("hamming_loss", 1.0 - accuracy),
-    ])
+
+    /// `labels` are the declared classes: with two of them, the first one is the negative class.
+    fn score(&self, metric: RegressionMetricKind, labels: &[f64]) -> Result<f64, Undefined> {
+        use RegressionMetricKind::*;
+        let classes = || self.counts.values();
+        // The convention of scikit-learn for one class of a mean: it has no case, so no success.
+        let ratio = |part: f64, whole: f64| if whole == 0.0 { 0.0 } else { part / whole };
+        let mean = |score: &dyn Fn(&ClassCount) -> f64| {
+            classes().map(score).sum::<f64>() / self.counts.len() as f64
+        };
+        let weighted = |score: &dyn Fn(&ClassCount) -> f64| {
+            let scores = classes().map(|class| class.support * score(class));
+            scores.sum::<f64>() / self.rows
+        };
+        let precision = |class: &ClassCount| ratio(class.hits, class.predicted);
+        let recall = |class: &ClassCount| ratio(class.hits, class.support);
+        let f1 = |class: &ClassCount| ratio(2.0 * class.hits, class.support + class.predicted);
+        let jaccard =
+            |class: &ClassCount| ratio(class.hits, class.support + class.predicted - class.hits);
+        let products = |left: fn(&ClassCount) -> f64, right: fn(&ClassCount) -> f64| {
+            classes()
+                .map(|class| left(class) * right(class))
+                .sum::<f64>()
+        };
+        let hits: f64 = classes().map(|class| class.hits).sum();
+        let accuracy = hits / self.rows;
+        let squared = self.rows * self.rows;
+        let chance = || products(|class| class.support, |class| class.predicted);
+        let agreement = |divisor: f64| match divisor == 0.0 {
+            true => undefined(reason::ONE_CLASS),
+            false => Ok((hits * self.rows - chance()) / divisor),
+        };
+        Ok(match metric {
+            Accuracy | PrecisionMicro | Recall | RecallMicro | F1Micro => accuracy,
+            HammingLoss => 1.0 - accuracy,
+            BalancedAccuracy => {
+                let observed = classes().filter(|class| class.support > 0.0);
+                let recalls = observed.map(recall).collect::<Vec<_>>();
+                recalls.iter().sum::<f64>() / recalls.len() as f64
+            }
+            F1 => weighted(&f1),
+            Precision => weighted(&precision),
+            PrecisionMacro => mean(&precision),
+            RecallMacro => mean(&recall),
+            F1Macro => mean(&f1),
+            Jaccard => weighted(&jaccard),
+            Specificity => self.specificity(labels)?,
+            MatthewsCorrcoef => {
+                let spread = |of: fn(&ClassCount) -> f64| squared - products(of, of);
+                let spread = spread(|class| class.support) * spread(|class| class.predicted);
+                agreement(spread.sqrt())?
+            }
+            CohenKappa => agreement(squared - chance())?,
+            _ => unreachable!("`{}` scores numbers", metric.name()),
+        })
+    }
+
+    /// The recall of the negative class. Three classes or more have the mean of each class against
+    /// the others.
+    fn specificity(&self, labels: &[f64]) -> Result<f64, Undefined> {
+        let negative = match labels {
+            [first, _] => Some(first.round() as i64),
+            [] | [_] if self.counts.len() == 2 => self.counts.keys().next().copied(),
+            _ => None,
+        };
+        if let Some(negative) = negative {
+            let class = self.counts.get(&negative);
+            return match class.filter(|class| class.support > 0.0) {
+                Some(class) => Ok(class.hits / class.support),
+                None => undefined(reason::NO_NEGATIVE),
+            };
+        }
+        let mut sum = 0.0;
+        for class in self.counts.values() {
+            let others = self.rows - class.support;
+            if others == 0.0 {
+                return undefined(reason::ONE_CLASS);
+            }
+            sum += (others - (class.predicted - class.hits)) / others;
+        }
+        Ok(sum / self.counts.len() as f64)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::selection::MetricObjective;
+    use RegressionMetricKind::*;
 
     fn rows<'a>(truth: &'a [f64], predicted: &'a [f64], width: usize) -> ScoredRows<'a> {
         ScoredRows {
@@ -230,7 +552,17 @@ mod tests {
             width,
             class_labels: None,
             probabilities: &[],
+            scales: None,
         }
+    }
+
+    fn close(score: Result<f64, Undefined>, expected: f64) {
+        let score = score.unwrap();
+        assert!((score - expected).abs() < 1e-12, "{score} {expected}");
+    }
+
+    fn absent(score: Result<f64, Undefined>, reason: &str) {
+        assert_eq!(score, Err(Undefined(reason.into())));
     }
 
     #[test]
@@ -240,24 +572,173 @@ mod tests {
             mask: Some(&[true, true, true, false]),
             ..rows(&[1.0, 10.0, 2.0, 0.0], &[2.0, 12.0, 5.0, 7.0], 2)
         };
-        let scores = all.further_scores();
-        assert_eq!(scores["bias"], (2.0 + 2.0) / 2.0);
-        assert_eq!(scores["max_error"], (3.0 + 2.0) / 2.0);
+        close(all.score(Bias, None), (2.0 + 2.0) / 2.0);
+        close(all.score(MaxError, None), (3.0 + 2.0) / 2.0);
+        close(all.score(MaxError, Some(0)), 3.0);
         // One cell has no correlation, so the two targets have no mean of it.
-        assert!(!scores.contains_key("pearson_r"));
+        close(all.score(PearsonR, Some(0)), 1.0);
+        let reason = format!("target 2: {}", reason::CONSTANT_COLUMN);
+        absent(all.score(PearsonR, None), &reason);
+        // A target that no row measures has no score, and no mean leaves it out.
+        let first = ScoredRows {
+            mask: Some(&[true, false, true, false]),
+            ..all
+        };
+        close(first.score(Mae, Some(0)), 2.0);
+        absent(first.score(Mae, Some(1)), reason::NO_ROW);
+        assert!(first.score(Mae, None).is_err());
     }
 
     #[test]
-    fn a_score_without_a_value_is_absent() {
-        let scores = rows(&[1.0, 2.0], &[2.0, 3.0], 1).further_scores();
-        // The errors are equal, so they have no dispersion to divide by.
-        assert_eq!(scores["sep"], 0.0);
-        assert!(!scores.contains_key("rpd"));
-        let constant = rows(&[0.1, 0.1, 0.1], &[1.0, 2.0, 3.0], 1).further_scores();
-        for name in ["pearson_r", "spearman_r", "nrmse", "nmse", "consistency"] {
-            assert!(!constant.contains_key(name), "{name}");
+    fn several_scores_of_the_same_rows_are_those_of_each_question() {
+        // Errors 1, 3 and -1 for the first target, 2 and 0 for the second one.
+        let all = ScoredRows {
+            mask: Some(&[true, true, true, false, true, true]),
+            scales: Some(&[2.0, 4.0]),
+            ..rows(
+                &[1.0, 10.0, 2.0, 0.0, 6.0, 14.0],
+                &[2.0, 12.0, 5.0, 7.0, 5.0, 14.0],
+                2,
+            )
+        };
+        let asked = [
+            (Bias, Some(0)),
+            (Mse, Some(1)),
+            (Mae, None),
+            (Rmse, Some(1)),
+        ];
+        let scores = all.scores(&asked);
+        let expected = [1.0, 2.0, (5.0 / 3.0 + 1.0) / 2.0, 2.0_f64.sqrt()];
+        for (score, expected) in scores.into_iter().zip(expected) {
+            close(score, expected);
         }
-        assert_eq!(constant["rpd"], 0.0);
+        let numbers = RegressionMetricKind::for_task(false);
+        let asked =
+            numbers.flat_map(|metric| [None, Some(0), Some(1)].map(|target| (metric, target)));
+        let asked = asked.collect::<Vec<_>>();
+        for ((metric, target), score) in asked.iter().zip(all.scores(&asked)) {
+            assert_eq!(score, all.score(*metric, *target), "{metric:?} {target:?}");
+        }
+    }
+
+    #[test]
+    fn the_ratios_of_an_error_follow_their_definition() {
+        // Errors 1, -1, 1, -1: no bias, and RMSE = SEP = 1. The quartiles of 1, 2, 3, 4 are at the
+        // places 0.75 and 2.25: 1.75 and 3.25.
+        let even = rows(&[1.0, 2.0, 3.0, 4.0], &[2.0, 1.0, 4.0, 3.0], 1);
+        close(even.score(Bias, None), 0.0);
+        close(even.score(Rpiq, None), 1.5);
+        close(even.score(Rpd, None), 1.25_f64.sqrt());
+        close(even.score(RpdRmse, None), 1.25_f64.sqrt());
+        // Errors 3, 1, 3, 1: the bias is 2, the SEP 1 and the RMSE the root of 5.
+        let biased = rows(&[1.0, 2.0, 3.0, 4.0], &[4.0, 3.0, 6.0, 5.0], 1);
+        close(biased.score(Bias, None), 2.0);
+        close(biased.score(Sep, None), 1.0);
+        close(biased.score(Rpd, None), 1.25_f64.sqrt());
+        close(biased.score(RpdRmse, None), 0.5);
+        close(biased.score(Rpiq, None), 1.5 / 5.0_f64.sqrt());
+    }
+
+    #[test]
+    fn the_scale_of_each_target_decides_which_model_is_the_best() {
+        let truth = [0.0, 0.0];
+        let scaled = |errors: &[f64], scales: &[f64]| {
+            let rows = ScoredRows {
+                scales: Some(scales),
+                ..rows(&truth, errors, 2)
+            };
+            rows.score(RmseScaled, None)
+        };
+        let (first, second) = ([0.0, 10.0], [6.0, 6.0]);
+        close(scaled(&first, &[1.0, 10.0]), 0.5);
+        close(scaled(&second, &[1.0, 10.0]), 3.3);
+        close(scaled(&first, &[10.0, 1.0]), 5.0);
+        close(scaled(&second, &[10.0, 1.0]), 3.3);
+        // Without the scale of a target, the targets together have no score. The others stay.
+        let partial = ScoredRows {
+            scales: Some(&[2.0, 0.0]),
+            ..rows(&truth, &second, 2)
+        };
+        close(partial.score(RmseScaled, Some(0)), 3.0);
+        absent(partial.score(RmseScaled, Some(1)), reason::NO_SCALE);
+        assert!(partial.score(RmseScaled, None).is_err());
+        close(partial.score(Rmse, None), 6.0);
+        absent(
+            rows(&[1.0], &[2.0], 1).score(RmseScaled, None),
+            reason::NO_SCALE,
+        );
+    }
+
+    #[test]
+    fn the_scales_are_the_deviations_of_the_measured_values() {
+        // 2, 4, 6 have the variance 8 / 3. The second target has one value, the third equal ones.
+        let truth = [2.0, 5.0, 7.0, 4.0, 0.0, 7.0, 6.0, 0.0, 7.0];
+        let mask = [true, true, true, true, false, true, true, false, true];
+        let scales = target_scales(&truth, Some(&mask), 3);
+        assert!((scales[0] - (8.0_f64 / 3.0).sqrt()).abs() < 1e-12);
+        assert_eq!(scales[1..], [0.0, 0.0]);
+        assert_eq!(target_scales(&[], None, 1), [0.0]);
+    }
+
+    #[test]
+    fn the_error_of_all_the_rows_is_not_the_mean_of_the_errors_of_the_folds() {
+        // A fold of 90 rows with errors of 1, and one of 10 rows with errors of 5.
+        let truth = vec![0.0; 100];
+        let predicted = [vec![1.0; 90], vec![5.0; 10]].concat();
+        let pooled = rows(&truth, &predicted, 1).score(Rmse, None);
+        close(pooled, 3.4_f64.sqrt());
+        let fold = |range: std::ops::Range<usize>| {
+            let fold = rows(&truth[range.clone()], &predicted[range], 1);
+            fold.score(Rmse, None).unwrap()
+        };
+        let folds = [fold(0..90), fold(90..100)];
+        assert_eq!((folds[0] + folds[1]) / 2.0, 3.0);
+        assert!((folds[0] * 0.9 + folds[1] * 0.1 - 1.4).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_score_without_a_value_says_why() {
+        // The errors are equal, so they have no dispersion to divide by.
+        let equal = rows(&[1.0, 2.0], &[2.0, 3.0], 1);
+        close(equal.score(Sep, None), 0.0);
+        absent(equal.score(Rpd, None), reason::EQUAL_ERRORS);
+        close(equal.score(RpdRmse, None), 0.5);
+        let constant = rows(&[0.1, 0.1, 0.1], &[1.0, 2.0, 3.0], 1);
+        for metric in [R2, ExplainedVariance, Nrmse, Nmse, Nmae, Consistency] {
+            absent(constant.score(metric, None), reason::CONSTANT_TRUTH);
+        }
+        for metric in [PearsonR, SpearmanR] {
+            absent(constant.score(metric, None), reason::CONSTANT_COLUMN);
+        }
+        close(constant.score(Rpd, None), 0.0);
+        // Exact predictions of a constant have no R2 of 1 by convention.
+        let exact = rows(&[2.0, 2.0], &[2.0, 2.0], 1);
+        absent(exact.score(R2, None), reason::CONSTANT_TRUTH);
+        absent(exact.score(ExplainedVariance, None), reason::CONSTANT_TRUTH);
+        for metric in [RpdRmse, Rpiq] {
+            absent(exact.score(metric, None), reason::NO_ERROR);
+        }
+        close(exact.score(Rmse, None), 0.0);
+        let huge = rows(&[0.0], &[1e300], 1);
+        absent(huge.score(Mse, None), reason::TOO_LARGE);
+        absent(rows(&[], &[], 1).score(Rmse, None), reason::NO_ROW);
+    }
+
+    #[test]
+    fn one_observed_class_has_an_accuracy_and_no_agreement_beyond_chance() {
+        let one = ScoredRows {
+            class_labels: Some(&[0.0, 1.0]),
+            probabilities: &[0.7, 0.8],
+            ..rows(&[1.0, 1.0], &[1.0, 1.0], 1)
+        };
+        for metric in [Accuracy, BalancedAccuracy, F1, F1Macro, PrecisionMacro] {
+            close(one.score(metric, None), 1.0);
+        }
+        for metric in [MatthewsCorrcoef, CohenKappa, RocAuc] {
+            absent(one.score(metric, None), reason::ONE_CLASS);
+        }
+        absent(one.score(Specificity, None), reason::NO_NEGATIVE);
+        close(one.score(LogLoss, None), -(0.7_f64 * 0.8).ln() / 2.0);
     }
 
     #[test]
@@ -266,39 +747,84 @@ mod tests {
             class_labels: Some(&[0.0, 1.0]),
             ..rows(&[0.0, 0.0, 1.0], &[0.0, 1.0, 1.0], 1)
         };
-        assert!(!labels.further_scores().contains_key("roc_auc"));
+        absent(labels.score(RocAuc, None), reason::NO_PROBABILITIES);
         // The row of class 1 ranks above one of the two others and ties with the second.
         let one_column = ScoredRows {
             probabilities: &[0.2, 0.7, 0.7],
             ..labels
         };
-        assert_eq!(one_column.further_scores()["roc_auc"], 0.75);
+        close(one_column.score(RocAuc, None), 0.75);
         let both = ScoredRows {
             probabilities: &[0.8, 0.2, 0.3, 0.7, 0.3, 0.7],
             ..labels
         };
-        assert_eq!(both.further_scores()["roc_auc"], 0.75);
+        close(both.score(RocAuc, None), 0.75);
         let loss = -(0.8_f64.ln() + 0.3_f64.ln() + 0.7_f64.ln()) / 3.0;
-        assert!((both.further_scores()["log_loss"] - loss).abs() < 1e-15);
+        close(both.score(LogLoss, None), loss);
+        // A row without a measured class has no part in it.
+        let masked = ScoredRows {
+            mask: Some(&[true, false, true]),
+            ..both
+        };
+        close(masked.score(RocAuc, None), 1.0);
+        let unknown = ScoredRows {
+            class_labels: Some(&[0.0, 2.0]),
+            ..both
+        };
+        absent(unknown.score(LogLoss, None), reason::UNKNOWN_CLASS);
     }
 
     #[test]
     fn specificity_follows_the_declared_negative_class() {
         let mut stored = rows(&[10., 10.], &[10., 10.], 1);
         stored.class_labels = Some(&[10., 2.]);
-        assert_eq!(stored.further_scores()["specificity"], 1.);
+        close(stored.score(Specificity, None), 1.0);
         stored.class_labels = Some(&[2., 10.]);
-        assert_eq!(stored.further_scores()["specificity"], 0.);
+        absent(stored.score(Specificity, None), reason::NO_NEGATIVE);
     }
 
     #[test]
     fn a_declared_third_class_makes_the_specificity_a_mean() {
         // Class 0 keeps 1 of its 2 rows. Class 1 keeps both of its rows.
-        let (truth, predicted) = ([0.0, 0.0, 1.0, 1.0], [0.0, 1.0, 1.0, 1.0]);
-        assert_eq!(class_scores(&truth, &predicted, &[])["specificity"], 0.5);
-        assert_eq!(
-            class_scores(&truth, &predicted, &[0., 1., 2.])["specificity"],
-            0.75
-        );
+        let mut stored = rows(&[0.0, 0.0, 1.0, 1.0], &[0.0, 1.0, 1.0, 1.0], 1);
+        close(stored.score(Specificity, None), 0.5);
+        stored.class_labels = Some(&[0., 1., 2.]);
+        close(stored.score(Specificity, None), 0.75);
+    }
+
+    /// The error of the worst row, over all the targets that it receives.
+    struct Worst;
+
+    impl HostMetric for Worst {
+        fn name(&self) -> &str {
+            "worst"
+        }
+        fn objective(&self) -> MetricObjective {
+            MetricObjective::Minimize
+        }
+        fn score(&self, truth: &[f64], predicted: &[f64], width: usize) -> Result<f64, String> {
+            if truth.len() / width == 1 {
+                return Err("one row is not enough".into());
+            }
+            let errors = predicted.iter().zip(truth).map(|(p, t)| (p - t).abs());
+            let worst = errors.fold(0.0, f64::max);
+            Ok(if worst > 100.0 { f64::NAN } else { worst })
+        }
+    }
+
+    #[test]
+    fn a_metric_of_the_host_receives_the_measured_rows_only() {
+        let all = ScoredRows {
+            mask: Some(&[true, true, true, false, true, true]),
+            ..rows(&[0.0; 6], &[1.0, 2.0, 50.0, 60.0, 3.0, 4.0], 2)
+        };
+        // The second row has no value of the second target: the targets together leave it out.
+        assert_eq!(all.score_by(&Worst, None), Ok(4.0));
+        assert_eq!(all.score_by(&Worst, Some(0)), Ok(50.0));
+        assert_eq!(all.score_by(&Worst, Some(1)), Ok(4.0));
+        let single = rows(&[0.0], &[1.0], 1);
+        absent(single.score_by(&Worst, None), "one row is not enough");
+        let nan = rows(&[0.0, 0.0], &[101.0, 0.0], 1);
+        absent(nan.score_by(&Worst, None), "`worst` gives NaN");
     }
 }

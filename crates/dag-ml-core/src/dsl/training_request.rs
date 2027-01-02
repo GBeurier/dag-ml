@@ -43,7 +43,9 @@ use crate::plan::RefitScope;
 use crate::policy::{AugmentationPolicy, SplitUnit};
 use crate::relation::{Relations, SampleRelationSet};
 use crate::runtime::IntervalMetric;
-use crate::selection::{MetricObjective, TRAINING_TIE_BREAK_KEY, TRAINING_TIE_BREAK_ORDINAL};
+use crate::selection::{
+    MetricObjective, SelectionMetric, TRAINING_TIE_BREAK_KEY, TRAINING_TIE_BREAK_ORDINAL,
+};
 use crate::split::{alternating_folds, SplitFoldIndices, ALTERNATING_SPLIT_ID};
 use crate::training::{
     TrainingDataIdentity, TrainingRequest, GROUP_MODELS_METADATA_KEY,
@@ -121,8 +123,10 @@ impl Default for DslGenerationOptions {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DslSelectionOptions {
+    /// A metric of this crate, or the name of one that the host gives.
     pub metric: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Which values are the best, also written `direction`. A metric of the host needs it.
+    #[serde(default, alias = "direction", skip_serializing_if = "Option::is_none")]
     pub objective: Option<MetricObjective>,
 }
 
@@ -904,9 +908,9 @@ pub fn compile_training_request_with_places(
     } else {
         "output:prediction"
     };
-    let metric = ranking_metric(recipe, default_metric(data.task))?;
+    let metric = ranking_metric(recipe, default_metric(data))?;
     let options = training_options(
-        (recipe, metric),
+        (recipe, &metric),
         data,
         &output,
         output_id,
@@ -970,7 +974,7 @@ fn lower_recipe(
 ) -> Result<LoweredRecipe> {
     let in_groups = choose_in_each_group(&mut recipe.dsl, data, "dsl")?;
     let recipe = &*recipe;
-    let metric = ranking_metric(recipe, default_metric(data.task))?;
+    let metric = ranking_metric(recipe, default_metric(data))?;
     let page = expand(recipe)?;
     let mut survivors = Vec::with_capacity(page.variants.len());
     let mut choices = Vec::with_capacity(page.variants.len());
@@ -990,7 +994,7 @@ fn lower_recipe(
             registry,
             data,
             &path,
-            (metric, recipe.tuning.as_ref()),
+            (&metric, recipe.tuning.as_ref()),
             admit,
             &mut found,
         )?;
@@ -1230,12 +1234,12 @@ fn lower_survivor(
     registry: &ControllerRegistry,
     data: &TrainingDataFacts,
     path: &str,
-    (metric, tuning): (RegressionMetricKind, Option<&DslTuningOptions>),
+    (metric, tuning): (&SelectionMetric, Option<&DslTuningOptions>),
     admit: &mut AdmitOperator<'_>,
     notices: &mut Vec<String>,
 ) -> Result<Vec<PipelineDslSpec>> {
     let mut raw = serde_json::to_value(value)?;
-    let mut finetune = DslFinetuneOptions::take(&mut raw, path, data.task)?;
+    let mut finetune = DslFinetuneOptions::take(&mut raw, path, data)?;
     if let Some((path, _)) = finetune.first().filter(|_| tuning.is_some()) {
         let detail = "write one search: `tuning` or `finetune_params`";
         return Err(refuse_finetune(path, detail));
@@ -1406,7 +1410,7 @@ fn lower_survivor(
             "the models of the groups have no common search; write `finetune_params` in the model";
         return Err(unsupported(path, &column, detail));
     }
-    let mut stack = StackLowering::new(data, metric, spec.inner_cv.is_some());
+    let mut stack = StackLowering::new(data, metric_of_stacks(metric), spec.inner_cv.is_some());
     stack.lower(&mut spec.steps, path, false)?;
     notices.extend(stack.notices());
     let finals = stack.finals();
@@ -2566,66 +2570,109 @@ fn default_shape_plan(
     }))?)
 }
 
-pub(super) fn default_metric(task: TrainingTask) -> RegressionMetricKind {
-    match task {
-        TrainingTask::Regression => RegressionMetricKind::Rmse,
+/// The metric of a recipe that names none. The errors of several targets have several units: each
+/// one is divided by the standard deviation of its target.
+pub(super) fn default_metric(data: &TrainingDataFacts) -> SelectionMetric {
+    let metric = match data.task {
         TrainingTask::Classification => RegressionMetricKind::BalancedAccuracy,
+        TrainingTask::Regression if data.targets.len() > 1 => RegressionMetricKind::RmseScaled,
+        TrainingTask::Regression => RegressionMetricKind::Rmse,
+    };
+    named_metric(metric).expect("a default metric has a direction")
+}
+
+fn named_metric(metric: RegressionMetricKind) -> Option<SelectionMetric> {
+    Some(SelectionMetric {
+        name: metric.name().into(),
+        objective: metric.objective()?,
+    })
+}
+
+/// The metric of the merges that name none, when the run ranks by `metric`. No merge reads a
+/// metric of the host. A merge chooses inside each fold, where the scales of the run would say
+/// something of the rows that the fold leaves out: the errors stay as they are.
+fn metric_of_stacks(metric: &SelectionMetric) -> Option<RegressionMetricKind> {
+    match RegressionMetricKind::from_name(&metric.name)? {
+        RegressionMetricKind::RmseScaled => Some(RegressionMetricKind::Rmse),
+        metric => Some(metric),
     }
 }
 
-/// The metric `name`, or the default one, with its objective under `key`.
+/// The metric of this crate with this name, or nothing when the crate does not know it.
+pub(super) fn known_metric(path: &str, name: &str) -> Result<Option<RegressionMetricKind>> {
+    let refused = |detail: String| Err(refuse(path, "metric", detail));
+    match crate::metrics::describe_score_metric(name) {
+        Some(known) if known.objective.is_none() => refused(format!(
+            "`{name}` has no best direction, so it cannot select a model"
+        )),
+        Some(known) => match known.native_selection {
+            None => refused(format!("`{name}` is a score of a report; write `rmse`")),
+            metric => Ok(metric),
+        },
+        None if IntervalMetric::named(name).is_some() => refused(format!(
+            "`{name}` measures intervals, which only the trials of `tuning` have, with rows that calibrate them"
+        )),
+        None => Ok(None),
+    }
+}
+
+/// The refusal of a name that no metric of this crate has.
+pub(super) fn unknown_metric(path: &str, name: &str, advice: &str) -> DagMlError {
+    let names = RegressionMetricKind::ALL.into_iter();
+    let names = names.filter(|metric| metric.objective().is_some());
+    let names = names.map(RegressionMetricKind::name).collect::<Vec<_>>();
+    let detail = format!(
+        "unknown metric `{name}`; the metrics are {}{advice}",
+        names.join(", ")
+    );
+    refuse(path, "metric", detail)
+}
+
+/// The metric `name`, or the default one, with its objective under `key`. A metric of the host
+/// says its direction.
 pub(super) fn read_metric(
     path: &str,
     key: &str,
     name: Option<&String>,
     objective: Option<MetricObjective>,
-    default: RegressionMetricKind,
-) -> Result<RegressionMetricKind> {
+    default: &SelectionMetric,
+) -> Result<SelectionMetric> {
     let metric = match name {
-        None => default,
-        Some(name) => {
-            let known = crate::metrics::describe_score_metric(name);
-            known
-                .and_then(|known| known.native_selection)
-                .ok_or_else(|| {
-                    let detail = match known {
-                        Some(known) if known.objective.is_none() => {
-                            format!("`{name}` has no best direction, so it cannot select a model")
-                        }
-                        Some(_) => format!("`{name}` is a score of a report; write `rmse`"),
-                        None if IntervalMetric::named(name).is_some() => format!(
-                            "`{name}` measures intervals, which only the trials of `tuning` have, with rows that calibrate them"
-                        ),
-                        None => {
-                            let names = RegressionMetricKind::ALL.map(RegressionMetricKind::name);
-                            format!(
-                                "unknown metric `{name}`; the metrics are {}",
-                                names.join(", ")
-                            )
-                        }
-                    };
-                    refuse(path, "metric", detail)
-                })?
-        }
+        None => default.clone(),
+        Some(name) => match (known_metric(path, name)?, objective) {
+            (Some(known), _) => named_metric(known).expect("checked above"),
+            (None, Some(objective)) => SelectionMetric {
+                name: name.clone(),
+                objective,
+            },
+            (None, None) => {
+                let advice =
+                    ". For a metric of yours, write `direction` too: `minimize` or `maximize`";
+                return Err(unknown_metric(path, name, advice));
+            }
+        },
     };
-    if objective.is_some_and(|objective| objective != metric.objective()) {
-        let detail = format!("`{}` has the opposite objective", metric.name());
+    if objective.is_some_and(|objective| objective != metric.objective) {
+        let detail = format!("`{}` has the opposite objective", metric.name);
         return Err(refuse(path, key, detail));
     }
     Ok(metric)
 }
 
 /// The metric that `selection` and `tuning` name, or the default one.
-fn ranking_metric(
-    recipe: &DslTrainingRecipe,
-    default: RegressionMetricKind,
-) -> Result<RegressionMetricKind> {
+fn ranking_metric(recipe: &DslTrainingRecipe, default: SelectionMetric) -> Result<SelectionMetric> {
     let selection = recipe.selection.as_ref().map(|selection| {
         let name = Some(&selection.metric);
-        read_metric("selection", "objective", name, selection.objective, default)
+        read_metric(
+            "selection",
+            "objective",
+            name,
+            selection.objective,
+            &default,
+        )
     });
     let selection = selection.transpose()?;
-    let default = selection.unwrap_or(default);
+    let default = selection.clone().unwrap_or(default);
     let criteria = recipe.refit.criteria()?;
     let Some(tuning) = &recipe.tuning else {
         return Ok(default);
@@ -2639,7 +2686,7 @@ fn ranking_metric(
         return Ok(default);
     }
     let name = tuning.metric.as_ref();
-    let metric = read_metric("tuning", "direction", name, tuning.direction, default)?;
+    let metric = read_metric("tuning", "direction", name, tuning.direction, &default)?;
     if selection.is_some_and(|other| other != metric) {
         let detail = "`selection` and `tuning` name two ranking metrics";
         return Err(refuse("tuning", "metric", detail));
@@ -2648,7 +2695,7 @@ fn ranking_metric(
 }
 
 fn training_options(
-    (recipe, metric): (&DslTrainingRecipe, RegressionMetricKind),
+    (recipe, metric): (&DslTrainingRecipe, &SelectionMetric),
     data: &TrainingDataFacts,
     (output_node, output_port): &(NodeId, String),
     output_id: &str,
@@ -2666,8 +2713,8 @@ fn training_options(
         "refit_strategy": refit.then_some("refit_one"),
         "seed": seed,
         "selection": {
-            "id": format!("selection:{}", metric.name()),
-            "metric": {"name": metric.name(), "objective": metric.objective()},
+            "id": format!("selection:{}", metric.name),
+            "metric": metric,
             "required_metric_level": aggregation.selection_metric_level,
             "require_finite": true,
             "evaluation_scope": "oof"

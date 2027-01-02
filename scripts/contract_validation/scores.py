@@ -47,14 +47,23 @@ def validate_score_set_schema(
         == [None, POPULATION_RMSE_RATIOS_PROFILE, BINARY_TARGETS_PROFILE],
         f"{label} score-set metric_profile definitions drifted",
     )
-    undefined = report_properties.get("undefined_metrics", {})
+    ratios = [
+        rule["then"]["properties"]["undefined_metrics"]
+        for rule in schema["$defs"]["regression_metric_report"]["allOf"]
+        if rule["if"].get("properties", {}).get("metric_profile") == {"const": POPULATION_RMSE_RATIOS_PROFILE}
+    ]
     require(
-        undefined.get("additionalProperties") is False
-        and undefined.get("properties") == {
-            "r2": {"const": "constant_target"},
-            "rpd": {"const": "zero_rmse"},
-            "rpiq": {"const": "zero_rmse"},
-        },
+        ratios
+        == [
+            {
+                "additionalProperties": False,
+                "properties": {
+                    "r2": {"const": "constant_target"},
+                    "rpd": {"const": "zero_rmse"},
+                    "rpiq": {"const": "zero_rmse"},
+                },
+            }
+        ],
         f"{label} score-set undefined metric reasons must be closed",
     )
 
@@ -84,8 +93,9 @@ def validate_score_set_fixture(value: Any, label: str) -> None:
         ):
             require(field in report, f"{label} score-set report missing `{field}`")
         require(
-            isinstance(report.get("metrics"), dict) and bool(report["metrics"]),
-            f"{label} score-set report metrics must be a non-empty object",
+            isinstance(report.get("metrics"), dict)
+            and bool(report["metrics"] or report.get("undefined_metrics")),
+            f"{label} score-set report has no score and no reason",
         )
         metrics = report["metrics"]
         for name, metric_value in metrics.items():
@@ -117,13 +127,15 @@ def validate_score_set_fixture(value: Any, label: str) -> None:
             require(profile == POPULATION_RMSE_RATIOS_PROFILE, f"{label} unknown metric_profile")
             require("rmse" in metrics, f"{label} profile report requires rmse")
             require(value.get("selection_metric") in (None, "rmse"), f"{label} profile selects on rmse only")
-        else:
-            require(not undefined, f"{label} undefined metrics require metric_profile")
-        reasons = {"r2": "constant_target", "rpd": "zero_rmse", "rpiq": "zero_rmse"}
+            reasons = {"r2": "constant_target", "rpd": "zero_rmse", "rpiq": "zero_rmse"}
+            require(
+                all(reasons.get(name) == reason for name, reason in undefined.items()),
+                f"{label} unknown undefined metric/reason",
+            )
         for name, reason in undefined.items():
-            require(name in reasons and reason == reasons[name], f"{label} unknown undefined metric/reason")
+            require_non_empty_string(name, f"{label} undefined metric name")
+            require_non_empty_string(reason, f"{label} reason of the undefined metric {name}")
             require(name not in metrics, f"{label} metric {name} is both defined and undefined")
-            require(value.get("selection_metric") != name, f"{label} selection metric {name} is undefined")
         for optional_string in ("variant_id", "variant_label"):
             if optional_string in report and report[optional_string] is not None:
                 require_non_empty_string(

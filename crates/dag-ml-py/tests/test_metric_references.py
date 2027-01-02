@@ -246,7 +246,7 @@ def test_one_row_has_errors_but_no_r2() -> None:
         assert dag_ml.aggregate_regression_diagnostics(reports, 1, metric=name) == {
             name: 0.25
         }
-    # A constant target gives a finite R2 in the report. One row leaves it undefined.
+    # The R2 of one row is undefined, whatever a report says.
     reduced = dag_ml.aggregate_regression_diagnostics([{"r2": 0.0}] * 2, 1, metric="r2")
     assert list(reduced) == ["r2"]
     assert numpy.isnan(reduced["r2"])

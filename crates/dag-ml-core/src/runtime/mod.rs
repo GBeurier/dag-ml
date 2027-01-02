@@ -49,11 +49,10 @@ pub(crate) use crate::ids::{
 #[cfg(test)]
 pub(crate) use crate::metrics::cross_fold_validation_reports;
 pub(crate) use crate::metrics::{
-    cross_fold_ensemble_reports, reassemble_merge_targets,
-    score_prediction_with_class_probabilities, score_regression_aggregated_block,
-    score_regression_prediction_block, FailedVariant, OofAverageBlock, RegressionMetricKind,
-    RegressionMetricReport, RegressionTargetBlock, RegressionTargetRecord, ScoreSet,
-    SCORE_SET_SCHEMA_VERSION,
+    cross_fold_ensemble_reports, reassemble_merge_targets, score_regression_prediction_block,
+    Criterion, FailedVariant, HostMetric, OofAverageBlock, RegressionMetricKind,
+    RegressionMetricReport, RegressionTargetBlock, RegressionTargetRecord, ScoreSet, ScoredRows,
+    Scoring, Undefined, SCORE_SET_SCHEMA_VERSION,
 };
 pub(crate) use crate::oof::{
     PredictionBlock, PredictionPartition, StackingOofRefitContract, StackingOofRefitDecision,
@@ -145,6 +144,7 @@ pub struct BundleReplayExecution<'a> {
 #[derive(Default)]
 pub struct RuntimeControllerRegistry {
     controllers: BTreeMap<ControllerId, Box<dyn RuntimeController>>,
+    metrics: Vec<std::sync::Arc<dyn HostMetric>>,
 }
 
 impl RuntimeControllerRegistry {
@@ -164,6 +164,35 @@ impl RuntimeControllerRegistry {
 
     pub fn get(&self, controller_id: &ControllerId) -> Option<&dyn RuntimeController> {
         self.controllers.get(controller_id).map(Box::as_ref)
+    }
+
+    /// Give a metric that a recipe can name to select a model, a refit or the values of a search.
+    pub fn register_metric(&mut self, metric: std::sync::Arc<dyn HostMetric>) -> Result<()> {
+        let name = metric.name();
+        let known = crate::metrics::describe_score_metric(name).is_some();
+        if known || self.metrics.iter().any(|one| one.name() == name) {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "the metric `{name}` already exists: give yours another name"
+            )));
+        }
+        // A report names the score of one target `metric:target`.
+        if name.trim().is_empty() || name.contains(':') {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "`{name}` cannot name a metric: use a name without `:`"
+            )));
+        }
+        self.metrics.push(metric);
+        Ok(())
+    }
+
+    /// The metric that a selection names.
+    pub fn criterion(&self, metric: &SelectionMetric) -> Result<Criterion> {
+        metric.resolve(&self.metrics)
+    }
+
+    /// The metric of this name.
+    pub(crate) fn metric(&self, name: &str) -> Result<Criterion> {
+        Criterion::named(name, &self.metrics)
     }
 }
 
@@ -397,7 +426,7 @@ pub(crate) struct CachedDataOutput {
 pub(crate) struct GlobalOofAggregationSpec {
     pub(crate) class_labels: Option<Vec<f64>>,
     /// See [`TrainingScoreKinds::further`].
-    pub(crate) further_metrics: BTreeSet<RegressionMetricKind>,
+    pub(crate) further: Scoring,
     pub(crate) policy: AggregationPolicy,
     pub(crate) relations: Relations,
 }
@@ -680,7 +709,7 @@ impl RunContext {
             .unwrap_or_default();
         self.global_oof_aggregation = global_oof_aggregation_specs(plan, data_provider)?;
         for spec in self.global_oof_aggregation.values_mut() {
-            spec.further_metrics = self.training_score_kinds.further.clone();
+            spec.further = self.training_score_kinds.further.clone();
         }
         self.holdout_scoring = plan
             .campaign
@@ -699,18 +728,15 @@ impl RunContext {
         partition_mode: FoldPartitionMode,
         selection_metric: RegressionMetricKind,
     ) -> Result<()> {
-        self.collect_cross_fold_validation_scores_for_target(
-            partition_mode,
-            selection_metric,
-            None,
-        )?;
+        let criterion = selection_metric.into();
+        self.collect_cross_fold_validation_scores_for_target(partition_mode, &criterion, None)?;
         self.collect_refit_scores(selection_metric)
     }
 
     /// Complete a run whose validation scores were already collected for selection.
     pub fn collect_refit_scores(&mut self, selection_metric: RegressionMetricKind) -> Result<()> {
-        self.collect_cross_fold_train_scores(selection_metric)?;
-        self.collect_cross_fold_test_scores(selection_metric)
+        self.collect_cross_fold_train_scores(&selection_metric.into())?;
+        self.collect_cross_fold_test_scores(&selection_metric.into())
     }
 
     /// Score the cross-fold OOF average from the collected per-fold validation predictions + targets
@@ -734,10 +760,10 @@ impl RunContext {
     pub(crate) fn collect_cross_fold_validation_scores_for_target(
         &mut self,
         partition_mode: FoldPartitionMode,
-        metric: RegressionMetricKind,
+        metric: &Criterion,
         producer: Option<&NodeId>,
     ) -> Result<()> {
-        let classification = !metric.is_regression();
+        let classification = metric.native().is_some_and(|own| !own.is_regression());
         let nodes = if classification {
             match producer {
                 Some(node) => BTreeSet::from([node.clone()]),
@@ -947,10 +973,7 @@ impl RunContext {
 
     /// Score equal and validation-weighted ensembles of the fold estimators on the held-out test
     /// cohort. Each test fold is scored as it runs; this finalizer adds the `avg` and `w_avg` rows.
-    pub fn collect_cross_fold_test_scores(
-        &mut self,
-        selection_metric: RegressionMetricKind,
-    ) -> Result<()> {
+    pub fn collect_cross_fold_test_scores(&mut self, selection_metric: &Criterion) -> Result<()> {
         if let Some(outcome) = self.test_ensembles(selection_metric)? {
             self.score_collector.extend(outcome.reports);
             self.test_ensemble_blocks.extend(outcome.oof_averages);
@@ -961,7 +984,7 @@ impl RunContext {
 
     fn test_ensembles(
         &self,
-        selection_metric: RegressionMetricKind,
+        selection_metric: &Criterion,
     ) -> Result<Option<crate::metrics::CrossFoldValidation>> {
         if self.target_domain_policy.is_some() {
             return Ok(None);
@@ -1011,10 +1034,7 @@ impl RunContext {
     }
 
     /// Score in-sample CV fold ensembles without affecting OOF selection.
-    pub fn collect_cross_fold_train_scores(
-        &mut self,
-        selection_metric: RegressionMetricKind,
-    ) -> Result<()> {
+    pub fn collect_cross_fold_train_scores(&mut self, selection_metric: &Criterion) -> Result<()> {
         if let Some(outcome) = self.train_ensembles(selection_metric)? {
             self.score_collector.extend(outcome.reports);
             self.train_ensemble_blocks.extend(outcome.oof_averages);
@@ -1025,7 +1045,7 @@ impl RunContext {
 
     fn train_ensembles(
         &self,
-        selection_metric: RegressionMetricKind,
+        selection_metric: &Criterion,
     ) -> Result<Option<crate::metrics::CrossFoldValidation>> {
         if self.target_domain_policy.is_some() {
             return Ok(None);
@@ -1063,7 +1083,7 @@ impl RunContext {
         &mut self,
         plan: &ExecutionPlan,
         results: &mut [NodeResult],
-        selection_metric: RegressionMetricKind,
+        selection_metric: &Criterion,
         variant_id: &VariantId,
         variant_label: Option<String>,
     ) -> MeasuredVariant {
@@ -1192,6 +1212,12 @@ pub struct VariantRecord {
     /// The parameters that a search proposed for a trial, by their names in its space.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, serde_json::Value>,
+    /// The parameters that the variant chose for each node. The others are those of the recipe.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub node_params: BTreeMap<NodeId, BTreeMap<String, serde_json::Value>>,
+    /// Why the variant failed, or why it is not ranked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     /// Mean of the fold scores of a trial. The scores of the variants of a sweep
     /// are in the score set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1378,7 +1404,7 @@ where
         &[],
         run_id,
         root_seed,
-        selection_metric,
+        &selection_metric.into(),
         None,
         None,
         &mut |plan, ctx| run_single_variant_fit_cv(plan, ctx).map(|()| Vec::new()),
@@ -1407,7 +1433,7 @@ where
         &[],
         run_id,
         root_seed,
-        selection_metric,
+        &selection_metric.into(),
         Some(ScoreTarget {
             node: score_target,
             port: score_target_port,
@@ -1644,7 +1670,7 @@ where
         models,
         run_id,
         root_seed,
-        selection_metric,
+        &selection_metric.into(),
         None,
         None,
         &mut |plan, ctx| run_single_variant_fit_cv(plan, ctx).map(|()| Vec::new()),
@@ -1772,6 +1798,15 @@ pub fn branch_name(metadata: &BTreeMap<String, serde_json::Value>) -> Option<&st
     group.or(written.or(branch).and_then(|name| name.as_str()))
 }
 
+/// The branches around a step, from the outer one.
+pub fn branch_path(metadata: &BTreeMap<String, serde_json::Value>) -> Vec<&str> {
+    let path = metadata.get(crate::dsl::BRANCH_PATH);
+    match path.and_then(|path| path.as_array()) {
+        Some(path) => path.iter().filter_map(|name| name.as_str()).collect(),
+        None => branch_name(metadata).into_iter().collect(),
+    }
+}
+
 /// A join of columns has no operator, and is no choice.
 fn step_choice(
     node: &crate::graph::NodeSpec,
@@ -1848,6 +1883,7 @@ impl Comparison {
                 None
             }
         };
+        let failure = self.variants.last().filter(|_| result.is_none());
         self.texts.push(text);
         self.records.push(VariantRecord {
             variant_id: variant.variant_id.clone(),
@@ -1857,6 +1893,8 @@ impl Comparison {
                 None => VariantStatus::Failed,
             },
             params: BTreeMap::new(),
+            node_params: variant.param_overrides_by_node()?,
+            error: failure.map(|failure| failure.error.clone()),
             score: None,
             elapsed_ns,
         });
@@ -1869,6 +1907,7 @@ impl Comparison {
         if let Some((record, text)) = records.find(|(one, _)| one.variant_id == variant.variant_id)
         {
             record.status = VariantStatus::Failed;
+            record.error = Some(reason.clone());
             self.unranked.push(format!("{text} has {reason}"));
         }
         self.variants.push(FailedVariant {
@@ -1876,6 +1915,15 @@ impl Comparison {
             choices: variant.choices.clone(),
             error: format!("not ranked: {reason}"),
         });
+    }
+
+    /// Leave a variant without the score of the selection out of the ranking.
+    pub(crate) fn leave_undefined(&mut self, variant: &VariantPlan, metric: &str, reason: &str) {
+        let place = format!(" for the variant `{}`", variant.variant_id);
+        self.first_error.get_or_insert_with(|| {
+            DagMlError::RuntimeValidation(crate::metrics::no_choice(metric, &place, Some(reason)))
+        });
+        self.leave_out(variant, format!("no `{metric}`: {reason}"));
     }
 
     /// End the ranking. Without a scored variant the first error is the result:
@@ -1915,31 +1963,6 @@ pub fn failure_warning(
     })
 }
 
-/// Refuse to rank a variant without the metric of the selection.
-fn refuse_undefined_score(
-    report: &RegressionMetricReport,
-    metric: RegressionMetricKind,
-    variant: &VariantPlan,
-) -> Result<()> {
-    if metric.is_always_scored() || report.metrics.contains_key(metric.name()) {
-        return Ok(());
-    }
-    let reason = if report.level != PredictionLevel::Sample && metric.needs_probabilities() {
-        "the scores of the independent units read classes, and no probabilities"
-    } else if metric.needs_probabilities() {
-        "it reads the probabilities of the classes, which the model does not give in every fold, \
-         and the rows of two classes or more"
-    } else {
-        "its value divides by the spread of the values or of the errors, which is zero here"
-    };
-    Err(DagMlError::RuntimeValidation(format!(
-        "`{}` cannot select: variant `{}` has no such score, because {reason}. Select by another \
-         metric",
-        metric.name(),
-        variant.variant_id
-    )))
-}
-
 /// The prediction that ranks a variant.
 #[derive(Clone, Copy)]
 pub(crate) struct ScoreTarget<'a> {
@@ -1951,19 +1974,109 @@ pub(crate) struct ScoreTarget<'a> {
     pub(crate) uncompared: &'a BTreeSet<SampleId>,
 }
 
-/// Score each variant on its own plan. Selection-only callers discard the live
-/// contexts. Execution retains at most the requested refit quota while scoring.
+/// The cross-validations of the variants of a plan, before their ranking.
+pub(crate) struct ScoredVariants {
+    pub(crate) reports: Vec<RegressionMetricReport>,
+    pub(crate) predictions: Vec<VariantValidationPredictions>,
+    pub(crate) measured: Vec<MeasuredVariant>,
+    pub(crate) candidates: Vec<CandidateScore>,
+    /// Why a variant has no score to rank by.
+    pub(crate) undefined: BTreeMap<VariantId, String>,
+    comparison: Comparison,
+    /// Whether any variant emitted scores, to tell a run whose host gives no targets from one
+    /// that cannot rank.
+    any_scores: bool,
+}
+
+/// Rank the variants of a plan by their cross-validation. A variant whose score is undefined is
+/// not ranked, unless no variant has one: the metric then cannot choose, and this is an error.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn rank_cv_plans<F>(
     plan: &ExecutionPlan,
     models: &[OperatorVariantModel],
     run_id: &RunId,
     root_seed: Option<u64>,
-    selection_metric: RegressionMetricKind,
+    selection_metric: &Criterion,
+    score_target: Option<ScoreTarget<'_>>,
+    retained: Option<&mut crate::cv_refit::RetainedCv>,
+    run_single_variant_fit_cv: &mut F,
+) -> Result<Option<VariantSelectionOutcome>>
+where
+    F: FnMut(&ExecutionPlan, &mut RunContext) -> Result<Vec<NodeResult>>,
+{
+    let scored = score_cv_plans(
+        plan,
+        models,
+        run_id,
+        root_seed,
+        selection_metric,
+        score_target,
+        retained,
+        run_single_variant_fit_cv,
+    )?;
+    let candidates = scored.candidates;
+    let (failed, variant_records) = scored.comparison.close(candidates.len())?;
+    if candidates.is_empty() {
+        if scored.any_scores {
+            // Targets WERE emitted, but no producer yielded a cross-fold average (e.g. a single fold,
+            // where the average is skipped). We cannot rank — surface it instead of falling back.
+            return Err(DagMlError::RuntimeValidation(
+                "variants produced scores but no cross-fold OOF average; cannot rank — need >=2 folds or an explicit score target".to_string(),
+            ));
+        }
+        // Native scoring is genuinely off (no host targets) — let the caller keep its default variant.
+        return Ok(None);
+    }
+    let total = plan.variants.len().max(variant_records.len());
+    if models.is_empty() && candidates.len() + failed.variants.len() != total {
+        return Err(DagMlError::RuntimeValidation(format!(
+            "native variant SELECT scored only {} of {total} variants; cannot rank variants fairly",
+            candidates.len(),
+        )));
+    }
+
+    let policy = SelectionPolicy {
+        id: format!("select:variant:{}", selection_metric.name()),
+        metric: selection_metric.selection()?,
+        required_metric_level: None,
+        require_finite: true,
+        evaluation_scope: None,
+        refit_slot_plan: None,
+        requested_rank: None,
+        stacking_fit_contract: None,
+        reduction_id: None,
+    };
+    let decision = select_candidate(&policy, &candidates)?;
+    let selected_variant_id =
+        VariantId::new(decision.selected_candidate_id.clone()).map_err(|error| {
+            DagMlError::RuntimeValidation(format!("selected variant id is invalid: {error}"))
+        })?;
+    Ok(Some(VariantSelectionOutcome {
+        selection: VariantSelection {
+            selected_variant_id,
+            validation_reports: scored.reports,
+            variant_validation_predictions: scored.predictions,
+            measured: scored.measured,
+            failed,
+            variant_records,
+        },
+        decision,
+    }))
+}
+
+/// Score each variant on its own plan. Selection-only callers discard the live
+/// contexts. Execution retains at most the requested refit quota while scoring.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn score_cv_plans<F>(
+    plan: &ExecutionPlan,
+    models: &[OperatorVariantModel],
+    run_id: &RunId,
+    root_seed: Option<u64>,
+    selection_metric: &Criterion,
     score_target: Option<ScoreTarget<'_>>,
     mut retained: Option<&mut crate::cv_refit::RetainedCv>,
     run_single_variant_fit_cv: &mut F,
-) -> Result<Option<VariantSelectionOutcome>>
+) -> Result<ScoredVariants>
 where
     F: FnMut(&ExecutionPlan, &mut RunContext) -> Result<Vec<NodeResult>>,
 {
@@ -2002,6 +2115,8 @@ where
     // Tracks whether ANY variant emitted scores at all (host targets present), so an empty candidate
     // set can be told apart from "scoring genuinely off" (no targets) — see the post-loop branch.
     let mut any_scores_seen = false;
+    let mut undefined = BTreeMap::new();
+    let ranking = selection_metric.selection()?;
     let mut comparison = Comparison::new(variants.len());
     let pruning = (!models.is_empty()).then(|| Pruning::operators(plan, models));
     for variant in variants {
@@ -2084,9 +2199,6 @@ where
                     })
             })
             .collect::<Vec<_>>();
-        if let [report] = avg_reports.as_slice() {
-            refuse_undefined_score(report, selection_metric, variant)?;
-        }
         let on_common_rows = match (score_target, avg_reports.as_slice()) {
             (Some(target), [report]) if !target.uncompared.is_empty() => {
                 let mut average = ctx.oof_average_blocks.iter().filter(|average| {
@@ -2102,19 +2214,20 @@ where
                         variant.variant_id
                     ))
                 })?;
-                let binary =
-                    ScoreMetrics::Typed(&ctx.training_score_kinds).binary_targets(target.node);
+                // The other criteria of a refit read these rows too.
+                let mut asked = ctx.training_score_kinds.further.clone();
+                asked.add(selection_metric);
                 let units = Some(&ctx.global_oof_aggregation);
                 let units = units.filter(|_| target.level != PredictionLevel::Sample);
-                let report = score_without_rows(
+                let binary =
+                    ScoreMetrics::Typed(&ctx.training_score_kinds).binary_targets(target.node);
+                Some(score_without_rows(
                     average,
                     target.uncompared,
-                    selection_metric,
+                    &asked,
                     binary,
                     units,
-                )?;
-                refuse_undefined_score(&report, selection_metric, variant)?;
-                Some(report)
+                )?)
             }
             _ => None,
         };
@@ -2127,7 +2240,7 @@ where
             _ if models.len() > 1 => Some(pooled_operator_candidate_score(
                 variant,
                 models,
-                &ctx.oof_average_blocks,
+                &ctx,
                 selection_metric,
             )?),
             [report] => Some(
@@ -2168,67 +2281,32 @@ where
             variant_label,
         ));
         if let Some(fits) = retained.as_deref_mut() {
-            fits.consider(
-                candidate.as_ref(),
-                selection_metric,
-                score_target,
-                ctx,
-                results,
-            )?;
+            fits.record_calls(ctx.node_timings());
+        }
+        let name = selection_metric.name();
+        if let Some(one) = candidate
+            .as_ref()
+            .filter(|one| !one.metrics.contains_key(name))
+        {
+            let reason = one.undefined(name).unwrap_or("no score was computed");
+            comparison.leave_undefined(variant, name, reason);
+            undefined.insert(variant.variant_id.clone(), reason.to_string());
+            continue;
+        }
+        if let Some(fits) = retained.as_deref_mut() {
+            fits.consider(candidate.as_ref(), &ranking, score_target, ctx, results);
         }
         candidates.extend(candidate);
     }
-
-    let (failed, variant_records) = comparison.close(candidates.len())?;
-    if candidates.is_empty() {
-        if any_scores_seen {
-            // Targets WERE emitted, but no producer yielded a cross-fold average (e.g. a single fold,
-            // where the average is skipped). We cannot rank — surface it instead of falling back.
-            return Err(DagMlError::RuntimeValidation(
-                "variants produced scores but no cross-fold OOF average; cannot rank — need >=2 folds or an explicit score target".to_string(),
-            ));
-        }
-        // Native scoring is genuinely off (no host targets) — let the caller keep its default variant.
-        return Ok(None);
-    }
-    if candidates.len() + failed.variants.len() != variants.len() {
-        return Err(DagMlError::RuntimeValidation(format!(
-            "native variant SELECT scored only {} of {} variants; cannot rank variants fairly",
-            candidates.len(),
-            variants.len()
-        )));
-    }
-
-    let policy = SelectionPolicy {
-        id: format!("select:variant:{}", selection_metric.name()),
-        metric: SelectionMetric {
-            name: selection_metric.name().to_string(),
-            objective: selection_metric.objective(),
-        },
-        required_metric_level: None,
-        require_finite: true,
-        evaluation_scope: None,
-        refit_slot_plan: None,
-        requested_rank: None,
-        stacking_fit_contract: None,
-        reduction_id: None,
-    };
-    let decision = select_candidate(&policy, &candidates)?;
-    let selected_variant_id =
-        VariantId::new(decision.selected_candidate_id.clone()).map_err(|error| {
-            DagMlError::RuntimeValidation(format!("selected variant id is invalid: {error}"))
-        })?;
-    Ok(Some(VariantSelectionOutcome {
-        selection: VariantSelection {
-            selected_variant_id,
-            validation_reports: variant_validation_reports,
-            variant_validation_predictions,
-            measured,
-            failed,
-            variant_records,
-        },
-        decision,
-    }))
+    Ok(ScoredVariants {
+        reports: variant_validation_reports,
+        predictions: variant_validation_predictions,
+        measured,
+        candidates,
+        undefined,
+        comparison,
+        any_scores: any_scores_seen,
+    })
 }
 
 /// Rank a multi-branch operator combination on the metric of the pooled OOF
@@ -2240,9 +2318,10 @@ where
 fn pooled_operator_candidate_score(
     variant: &VariantPlan,
     models: &[OperatorVariantModel],
-    averages: &[OofAverageBlock],
-    metric: RegressionMetricKind,
+    ctx: &RunContext,
+    metric: &Criterion,
 ) -> Result<CandidateScore> {
+    let averages = &ctx.oof_average_blocks;
     let mut unit_ids = Vec::new();
     let mut predictions = Vec::new();
     let mut targets = Vec::new();
@@ -2337,9 +2416,11 @@ fn pooled_operator_candidate_score(
         validity_masks: has_missing.then_some(masks),
         target_names: names,
     };
-    let mut candidate =
-        score_regression_aggregated_block(&pooled_predictions, &pooled_targets, &[metric])?
-            .into_candidate_score(variant.variant_id.as_str())?;
+    let mut asked = ctx.training_score_kinds.further.clone();
+    asked.add(metric);
+    let (blocks, truth) = (&pooled_predictions, &pooled_targets);
+    let report = crate::metrics::score_aggregate_block(blocks, truth, &asked, false, None)?;
+    let mut candidate = report.into_candidate_score(variant.variant_id.as_str())?;
     candidate.metadata.insert(
         "operator_branch_count".to_string(),
         serde_json::json!(models.len()),

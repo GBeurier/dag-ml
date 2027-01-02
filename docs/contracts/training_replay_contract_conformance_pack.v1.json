@@ -3,8 +3,8 @@
   "pack_id": "dag-ml.training-replay-contracts.v1",
   "mode": "current",
   "base_pack_id": "dag-ml.training-contracts.v1",
-  "base_pack_sha256": "3bcd72bfdc13f46a1bd22c3b678e36f68d6f5072e1ccf632fa18a573d8216151",
-  "base_pack_checksum": "f8bc3779e859d03ddec6af5f89f1d01b8b3c6aa3a87ad4b4f8c92f42060914a8",
+  "base_pack_sha256": "2dbcdc7fa1ca5e9e8b72901a8a4c4c71a47893f32b19938190cc0ef3a997dfe6",
+  "base_pack_checksum": "945d653c2c1ac68039dd1d337705363bd9744f53540a63da721b4d39fa2af60d",
   "base_pack_mode": "current",
   "hash_algorithm": "sha256-file-bytes",
   "canonical_profile": "DAG-ML TCV1",
@@ -56,7 +56,7 @@
     },
     {
       "path": "docs/contracts/conformal_runtime_calibration.v2.schema.json",
-      "sha256": "7cc5f450a1225d07af5c3fe205231acd5a4f89a0ee45d1fa5d43d9c606e1ffb9",
+      "sha256": "730a7ea468ed08118115863fa7749a4b5851a18d4662df2473f34ffc495803ba",
       "kind": "base_schema_dependency"
     },
     {
@@ -101,7 +101,7 @@
     },
     {
       "path": "docs/contracts/host_hpo_search_request.schema.json",
-      "sha256": "1acae9467b797fafe1521d1b61c5f959a7aec8bffde898a6a6e5e44e271e676a",
+      "sha256": "0a0caeeda5bbe899822b57f02b353151fce941e7b5e8cdf5031bfcad8bec8674",
       "kind": "base_host_hpo_search_schema"
     },
     {
@@ -191,7 +191,7 @@
     },
     {
       "path": "docs/contracts/portable_predictor_package.v2.schema.json",
-      "sha256": "325c3124cc196dd194457176bc4cf9c2208b667fdb149d15d7cc69120a7fbebf",
+      "sha256": "53a478d4bc3db06999ac2a1a6990f787b9bb8b49d232db89bae58382e2398e7f",
       "kind": "base_schema"
     },
     {
@@ -211,7 +211,7 @@
     },
     {
       "path": "docs/contracts/score_set.v2.schema.json",
-      "sha256": "250a227f3eea6c11e190fe146a4dd7824c51e2f3efe27c5e6a46249533c09137",
+      "sha256": "a2a98567586fb1fff8ad29e54cf34f842db9b31e511aab92bafa09787a015661",
       "kind": "base_schema_dependency"
     },
     {
@@ -236,7 +236,7 @@
     },
     {
       "path": "docs/contracts/training_contract_conformance_pack.v1.json",
-      "sha256": "3bcd72bfdc13f46a1bd22c3b678e36f68d6f5072e1ccf632fa18a573d8216151",
+      "sha256": "2dbcdc7fa1ca5e9e8b72901a8a4c4c71a47893f32b19938190cc0ef3a997dfe6",
       "kind": "base_conformance_pack"
     },
     {
@@ -251,7 +251,7 @@
     },
     {
       "path": "docs/contracts/training_outcome.v2.schema.json",
-      "sha256": "7e4c5bc87f17ec0a9f71b3bd8ef821e28fb46de01a8f1ad54d3ece012c1b24c3",
+      "sha256": "0653a22559aa8f2e5034be7feaf48b69fae0d9ea40a44d7dee1dd01777cebf3b",
       "kind": "base_schema_dependency"
     },
     {
@@ -431,7 +431,7 @@
     },
     {
       "path": "parity/training/generate_training_replay_fixtures.py",
-      "sha256": "9dc1c0b4e8a483a8574ad5a71df00f9113475137449be526b1b33533ef19a168",
+      "sha256": "cf2065ac16f5e8d8d2600a003cd909fb8572a456aba2f167b74ed65c099ff295",
       "kind": "generator"
     },
     {
@@ -446,7 +446,7 @@
     },
     {
       "path": "parity/training/tests/test_training_replay_contracts.py",
-      "sha256": "40ecbc9b0ad66c8508e1e1feb7e8327e8c52dd37deac003e2343af8b248dd23a",
+      "sha256": "851c5cc5d7f3f26c14215aed92fef2194fb49127b68523b2f27fe58a5d295e95",
       "kind": "test"
     },
     {
@@ -527,5 +527,5 @@
     "d4_replay_observation_binding_requires_observation_predictions",
     "d4_score_set_v2_duplicate_port_aware_key"
   ],
-  "pack_checksum": "5319307535ae221f8a2055c3fd082dce1f1d167bb024a238c429e851f758f077"
+  "pack_checksum": "27ef93d630982b66b3887ea741e728edd979424f913b0207c845adc9b5395fe3"
 }

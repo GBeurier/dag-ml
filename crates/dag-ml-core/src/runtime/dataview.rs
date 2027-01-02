@@ -1,4 +1,9 @@
 // Auto-split from the former monolithic `runtime.rs` (pure refactor).
+use std::collections::HashSet;
+use std::hash::Hash;
+
+use crate::Numbers;
+
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -247,9 +252,31 @@ pub(crate) fn validate_optional_fingerprint(
     Ok(())
 }
 
+/// Whether two identities are the same one. Most identities of a run are clones, which have
+/// their text at one address: only the others are read.
+pub(crate) fn same_id(left: &SampleId, right: &SampleId) -> bool {
+    std::ptr::eq(left.as_str(), right.as_str()) || left == right
+}
+
+/// Whether two lists have the same samples in the same order.
+pub(crate) fn same_ids(left: &[SampleId], right: &[SampleId]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(left, right)| same_id(left, right))
+}
+
+/// Whether two lists without repetitions have the same samples, in any order.
+pub(crate) fn same_samples(left: &[SampleId], right: &[SampleId]) -> bool {
+    left.len() == right.len()
+        && (same_ids(left, right)
+            || left.iter().collect::<HashSet<_>>() == right.iter().collect::<HashSet<_>>())
+}
+
 pub(crate) fn validate_optional_ids<T>(label: &str, values: &Option<Vec<T>>) -> Result<()>
 where
-    T: Ord + ToString,
+    T: Hash + Eq + ToString,
 {
     let Some(values) = values else {
         return Ok(());
@@ -259,7 +286,7 @@ where
             "data provider view {label} list is empty"
         )));
     }
-    let mut seen = BTreeSet::new();
+    let mut seen = HashSet::with_capacity(values.len());
     for value in values {
         if !seen.insert(value) {
             return Err(DagMlError::RuntimeValidation(format!(
@@ -379,6 +406,15 @@ pub struct AttestedDataView {
     pub receipt: Option<DataViewReceipt>,
 }
 
+/// The measured targets of some training rows, row after row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrainingTargets {
+    pub values: Vec<f64>,
+    /// Absent: every value is measured.
+    pub mask: Option<Vec<bool>>,
+    pub names: Vec<String>,
+}
+
 /// The workers of a run share its provider.
 pub trait RuntimeDataProvider: Sync {
     fn materialize(&self, request: &DataMaterializationRequest) -> Result<HandleRef>;
@@ -469,6 +505,18 @@ pub trait RuntimeDataProvider: Sync {
         presence.transpose()
     }
 
+    /// The measured targets of the training rows `samples`, for a score that needs their spread.
+    /// No controller receives them. None when this provider has no numeric view or no target.
+    /// This default reads the numeric view, and its features with it: a provider that reads the
+    /// targets alone overrides it.
+    fn training_targets(
+        &self,
+        binding: &DataBinding,
+        samples: &[SampleId],
+    ) -> Result<Option<TrainingTargets>> {
+        targets_of_numeric_view(self, binding, samples)
+    }
+
     /// Confirm that this provider can supply a numeric view to a numerical
     /// controller. The default refuses access to provider buffers.
     fn numeric_view_capability(&self) -> Result<()> {
@@ -477,13 +525,16 @@ pub trait RuntimeDataProvider: Sync {
         ))
     }
 
+    /// Check the request, once, before [`Self::numeric_view`] gathers its rows.
     fn preflight_numeric_view(&self, request: &NumericViewRequest) -> Result<()> {
         request.validate()?;
         self.numeric_view_capability()
     }
 
     /// Return row-major numeric values for the scheduler-selected views. The
-    /// provider resolves the identity-keyed views to rows and targets.
+    /// provider resolves the identity-keyed views to rows and targets. It checks
+    /// its features when it reads the dataset, not for each view. Views of the same
+    /// rows can share their numbers: a clone of a [`NumericMatrix`] copies none.
     fn numeric_view(&self, _request: &NumericViewRequest) -> Result<NumericViewData> {
         Err(DagMlError::RuntimeValidation(
             "runtime data provider does not implement the numeric view".to_string(),
@@ -491,7 +542,8 @@ pub trait RuntimeDataProvider: Sync {
     }
 
     /// Fetch a second, separately scheduled prediction surface for an existing
-    /// fit. Providers with direct row access can avoid copying the fit twice.
+    /// fit, after a check of its request. This default gathers the fit rows again:
+    /// a provider with direct row access overrides it.
     /// The caller checks the returned rows with `validate_prediction`.
     fn numeric_prediction_view(&self, request: &NumericViewRequest) -> Result<NumericView> {
         self.preflight_numeric_view(request)?;
@@ -513,10 +565,10 @@ fn validate_predict_cohort_phase(phase: Phase) -> Result<()> {
 }
 
 /// Row-major `f64` matrix passed from a capable provider to a numerical
-/// controller within the Rust runtime.
+/// controller within the Rust runtime. Its clones share the numbers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NumericMatrix {
-    pub values: Vec<f64>,
+    pub values: Numbers,
     pub rows: usize,
     pub cols: usize,
 }
@@ -533,6 +585,17 @@ impl NumericMatrix {
     }
 
     fn check(&self, label: &str, valid: impl Fn(f64) -> bool, found: &str) -> Result<()> {
+        self.validate_shape(label)?;
+        if self.values.iter().any(|value| !valid(*value)) {
+            return Err(DagMlError::RuntimeValidation(format!(
+                "numeric view {label} matrix contains {found}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Check the dimensions, without a look at the cells.
+    fn validate_shape(&self, label: &str) -> Result<()> {
         if self.rows > 0 && self.cols == 0 && self.values.is_empty() {
             return Err(DagMlError::RuntimeValidation(format!(
                 "numeric view {label} matrix has no column: the step before keeps none"
@@ -544,11 +607,6 @@ impl NumericMatrix {
         {
             return Err(DagMlError::RuntimeValidation(format!(
                 "numeric view {label} matrix has invalid row-major dimensions"
-            )));
-        }
-        if self.values.iter().any(|value| !valid(*value)) {
-            return Err(DagMlError::RuntimeValidation(format!(
-                "numeric view {label} matrix contains {found}"
             )));
         }
         Ok(())
@@ -571,8 +629,17 @@ pub struct NumericView {
 }
 
 impl NumericView {
+    /// Check rows that no one checked before, such as the answer of a controller.
     pub fn validate(&self, label: &str, require_targets: bool) -> Result<()> {
         self.x.validate_features(&format!("{label}.x"))?;
+        self.validate_rows(label, require_targets)?;
+        self.validate_unique(label)
+    }
+
+    /// Check rows whose features were checked with their dataset: everything of
+    /// [`Self::validate`] except the cells of `x` and the repeated samples.
+    fn validate_rows(&self, label: &str, require_targets: bool) -> Result<()> {
+        self.x.validate_shape(&format!("{label}.x"))?;
         if self.sample_ids.len() != self.x.rows {
             return Err(DagMlError::RuntimeValidation(format!(
                 "numeric view {label} rows do not match sample identities"
@@ -611,8 +678,12 @@ impl NumericView {
                 )));
             }
         }
-        let unique = self.sample_ids.iter().collect::<BTreeSet<_>>();
-        if unique.len() != self.sample_ids.len() {
+        Ok(())
+    }
+
+    fn validate_unique(&self, label: &str) -> Result<()> {
+        let mut seen = HashSet::with_capacity(self.sample_ids.len());
+        if !self.sample_ids.iter().all(|id| seen.insert(id)) {
             return Err(DagMlError::RuntimeValidation(format!(
                 "numeric view {label} contains duplicate sample identities"
             )));
@@ -686,14 +757,16 @@ pub struct NumericViewData {
 }
 
 impl NumericViewData {
+    /// Check the rows of a provider against their request, which
+    /// [`RuntimeDataProvider::preflight_numeric_view`] checked.
     pub fn validate_for(&self, request: &NumericViewRequest) -> Result<()> {
-        request.validate()?;
-        self.fit.validate(
+        self.fit.validate_rows(
             "fit",
             request.phase != Phase::Predict && !request.feature_only,
         )?;
         if let Some(expected_sample_ids) = &request.fit_view.sample_ids {
-            if self.fit.sample_ids != *expected_sample_ids {
+            // A checked request names each sample once.
+            if !same_ids(&self.fit.sample_ids, expected_sample_ids) {
                 return Err(DagMlError::RuntimeValidation(
                     "numeric view fit rows do not exactly match the scheduler-selected identity view".to_string(),
                 ));
@@ -702,6 +775,8 @@ impl NumericViewData {
             return Err(DagMlError::RuntimeValidation(
                 "numeric view fit view must carry scheduler-selected sample identities".to_string(),
             ));
+        } else {
+            self.fit.validate_unique("fit")?;
         }
         if let Some(prediction) = &self.prediction {
             request.validate_prediction(&self.fit, prediction)?;
@@ -882,7 +957,7 @@ impl NumericPredictDataProvider {
             ))
         })?;
         if let Some(expected_sample_ids) = &request.fit_view.sample_ids {
-            if input.dataset.sample_ids != *expected_sample_ids {
+            if !same_ids(&input.dataset.sample_ids, expected_sample_ids) {
                 return Err(DagMlError::RuntimeValidation(
                     "portable numeric target-free input rows do not match the scheduler-selected identity view"
                         .to_string(),
@@ -962,9 +1037,10 @@ impl RuntimeDataProvider for NumericPredictDataProvider {
 impl NumericViewRequest {
     /// Check the exact scheduled identities and schema against the original
     /// fit for validation and independently materialized test cohorts alike.
+    /// The request itself was checked before its rows were gathered.
     pub fn validate_prediction(&self, fit: &NumericView, prediction: &NumericView) -> Result<()> {
-        prediction.validate("prediction", self.phase == Phase::FitCv)?;
-        if prediction.sample_ids != self.prediction_view_sample_ids()? {
+        prediction.validate_rows("prediction", self.phase == Phase::FitCv)?;
+        if !same_ids(&prediction.sample_ids, self.prediction_view_sample_ids()?) {
             return Err(DagMlError::RuntimeValidation(
                 "numeric view prediction rows do not exactly match the scheduler-selected identity view".to_string(),
             ));
@@ -1210,7 +1286,63 @@ impl<P> EnvelopeAttestedRuntimeDataProvider<P> {
     }
 }
 
+/// The training targets of a provider that gives its numeric view.
+fn targets_of_numeric_view<P: RuntimeDataProvider + ?Sized>(
+    provider: &P,
+    binding: &DataBinding,
+    samples: &[SampleId],
+) -> Result<Option<TrainingTargets>> {
+    let identity = provider.training_data_identity(binding)?;
+    if identity.is_none() || provider.numeric_view_capability().is_err() {
+        return Ok(None);
+    }
+    let view = provider.numeric_view(&NumericViewRequest {
+        node_id: binding.node_id.clone(),
+        phase: Phase::Plan,
+        variant_id: None,
+        fold_id: None,
+        binding: binding.clone(),
+        identity,
+        feature_only: false,
+        fit_view: DataProviderViewSpec {
+            sample_ids: Some(samples.to_vec()),
+            partition: DataRequestPartition::FullTrain,
+            fold_id: None,
+            source_ids: None,
+            columns: None,
+            include_augmented: false,
+            include_excluded: false,
+            branch_view: None,
+            extra: BTreeMap::new(),
+        },
+        prediction_view: None,
+    })?;
+    let NumericView {
+        y,
+        y_validity_masks,
+        target_names,
+        ..
+    } = view.fit;
+    Ok(y.map(|y| TrainingTargets {
+        values: y.values.into_vec(),
+        mask: y_validity_masks.map(|masks| masks.concat()),
+        names: target_names,
+    }))
+}
+
 impl<P: RuntimeDataProvider> RuntimeDataProvider for EnvelopeAttestedRuntimeDataProvider<P> {
+    fn training_targets(
+        &self,
+        binding: &DataBinding,
+        samples: &[SampleId],
+    ) -> Result<Option<TrainingTargets>> {
+        // The attestation knows the identity of the data, which the inner provider may not.
+        match self.inner.training_targets(binding, samples)? {
+            Some(targets) => Ok(Some(targets)),
+            None => targets_of_numeric_view(self, binding, samples),
+        }
+    }
+
     fn discard_view(&self, handle: &HandleRef) -> Result<()> {
         self.inner.discard_view(handle)
     }
@@ -1328,7 +1460,6 @@ impl<P: RuntimeDataProvider> RuntimeDataProvider for EnvelopeAttestedRuntimeData
     }
 
     fn numeric_view(&self, request: &NumericViewRequest) -> Result<NumericViewData> {
-        request.validate()?;
         self.inner.numeric_view(request)
     }
 
@@ -1708,11 +1839,7 @@ pub(crate) fn validate_mixed_views(task: &NodeTask) -> Result<()> {
         };
         let aligned = matrix
             .zip(view.sample_ids.as_ref())
-            .is_some_and(|(matrix, ids)| {
-                ids.len() == matrix.sample_ids.len()
-                    && ids.iter().collect::<BTreeSet<_>>()
-                        == matrix.sample_ids.iter().collect::<BTreeSet<_>>()
-            });
+            .is_some_and(|(matrix, ids)| same_samples(ids, &matrix.sample_ids));
         if !aligned {
             return Err(DagMlError::OofValidation(format!(
                 "mixed join {} feature port {port} does not match prediction identities",
@@ -1739,14 +1866,9 @@ pub(crate) fn prediction_feature_data_view(
         let train_ids = task
             .prediction_feature_matrix
             .as_ref()
-            .map(|train| train.sample_ids.iter().collect::<BTreeSet<_>>())
+            .map(|train| train.sample_ids.iter().collect::<HashSet<_>>())
             .unwrap_or_default();
-        if !matrix
-            .sample_ids
-            .iter()
-            .collect::<BTreeSet<_>>()
-            .is_disjoint(&train_ids)
-        {
+        if matrix.sample_ids.iter().any(|id| train_ids.contains(id)) {
             return Err(DagMlError::OofValidation(format!(
                 "prediction feature join `{}` has overlapping train/outer-validation identities",
                 task.node_plan.node_id
@@ -1875,7 +1997,7 @@ pub(crate) fn output_data_view_for_port(
                 DataRequestPartition::FoldTrain | DataRequestPartition::FullTrain
             ) && !removed_sample_ids.is_empty() =>
         {
-            let removed: BTreeSet<_> = removed_sample_ids.iter().collect();
+            let removed: HashSet<_> = removed_sample_ids.iter().collect();
             if let Some(ids) = view.sample_ids.as_mut() {
                 ids.retain(|id| !removed.contains(id));
             }
@@ -2102,7 +2224,7 @@ pub(crate) fn validate_cv_augmented_train_prediction_view(
             )
         })?
         .iter()
-        .collect::<BTreeSet<_>>();
+        .collect::<HashSet<_>>();
     let declared: Vec<SampleId> = serde_json::from_value(
         view.extra
             .get("augmented_cv_train_prediction_ids")
@@ -2927,12 +3049,12 @@ mod envelope_attested_provider_tests {
             x: NumericMatrix {
                 rows: 2,
                 cols: 1,
-                values: vec![1., 2.],
+                values: vec![1., 2.].into(),
             },
             y: Some(NumericMatrix {
                 rows: 2,
                 cols: 1,
-                values: vec![3., 4.],
+                values: vec![3., 4.].into(),
             }),
             y_validity_masks: None,
             target_names: vec!["protein".into()],
@@ -2971,6 +3093,110 @@ mod envelope_attested_provider_tests {
     }
 
     #[test]
+    fn the_rows_of_a_provider_are_those_of_their_request() {
+        let binding = binding_for("model:base", "x", &complete_envelope());
+        let ids = |names: &[&str]| -> Vec<SampleId> {
+            let names = names.iter().map(|name| SampleId::new(*name).unwrap());
+            names.collect()
+        };
+        let mut request = NumericViewRequest {
+            node_id: binding.node_id.clone(),
+            phase: Phase::Predict,
+            variant_id: None,
+            fold_id: None,
+            binding,
+            identity: None,
+            feature_only: false,
+            fit_view: DataProviderViewSpec {
+                sample_ids: Some(ids(&["sample:1", "sample:2"])),
+                partition: DataRequestPartition::Predict,
+                fold_id: None,
+                source_ids: None,
+                columns: None,
+                include_augmented: false,
+                include_excluded: false,
+                branch_view: None,
+                extra: BTreeMap::new(),
+            },
+            prediction_view: None,
+        };
+        request.validate().unwrap();
+        let rows = |sample_ids: Vec<SampleId>, cols| NumericViewData {
+            fit: NumericView {
+                y_validity_masks: None,
+                sample_ids,
+                x: NumericMatrix {
+                    values: vec![1.0, f64::NAN].into(),
+                    rows: 2,
+                    cols,
+                },
+                y: None,
+                target_names: Vec::new(),
+            },
+            prediction: None,
+        };
+        let refused = |data: NumericViewData, request: &NumericViewRequest, reason: &str| {
+            let error = data.validate_for(request).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        };
+
+        // The same samples, as clones of the identities and as texts of their own.
+        let named = request.fit_view.sample_ids.clone().unwrap();
+        rows(named, 1).validate_for(&request).unwrap();
+        let read = ids(&["sample:1", "sample:2"]);
+        rows(read, 1).validate_for(&request).unwrap();
+
+        refused(
+            rows(ids(&["sample:2", "sample:1"]), 1),
+            &request,
+            "scheduler-selected",
+        );
+        refused(
+            rows(ids(&["sample:1", "sample:1"]), 1),
+            &request,
+            "scheduler-selected",
+        );
+        refused(rows(ids(&["sample:1"]), 1), &request, "sample identities");
+        refused(
+            rows(ids(&["sample:1", "sample:2"]), 2),
+            &request,
+            "row-major",
+        );
+
+        request.fit_view.sample_ids = None;
+        refused(
+            rows(ids(&["sample:1", "sample:1"]), 1),
+            &request,
+            "duplicate",
+        );
+        request.phase = Phase::Refit;
+        request.feature_only = true;
+        refused(
+            rows(ids(&["sample:1", "sample:2"]), 1),
+            &request,
+            "must carry",
+        );
+    }
+
+    #[test]
+    fn samples_are_compared_with_and_without_their_order() {
+        let ids = |names: &[&str]| -> Vec<SampleId> {
+            let names = names.iter().map(|name| SampleId::new(*name).unwrap());
+            names.collect()
+        };
+        let all = ids(&["a", "b", "c"]);
+        for same in [all.clone(), ids(&["a", "b", "c"])] {
+            assert!(same_ids(&all, &same) && same_samples(&all, &same));
+        }
+        let turned = ids(&["c", "a", "b"]);
+        assert!(!same_ids(&all, &turned) && same_samples(&all, &turned));
+        for other in [&["a", "b"][..], &["a", "b", "d"], &["a", "b", "b"]] {
+            let other = ids(other);
+            assert!(!same_ids(&all, &other) && !same_samples(&all, &other));
+        }
+    }
+
+    #[test]
     fn numeric_predict_provider_binds_x_only_rows_to_the_envelope() {
         let mut envelope = complete_envelope();
         envelope.target_content_fingerprint = None;
@@ -2979,7 +3205,7 @@ mod envelope_attested_provider_tests {
         let input = NumericPredictInput {
             data_content_profile: NUMERIC_PREDICT_CONTENT_PROFILE.to_string(),
             data_content_fingerprint: numeric_predict_feature_content_fingerprint(&NumericMatrix {
-                values: vec![1.0, 2.0],
+                values: vec![1.0, 2.0].into(),
                 rows: 1,
                 cols: 2,
             })
@@ -2988,7 +3214,7 @@ mod envelope_attested_provider_tests {
                 y_validity_masks: None,
                 sample_ids: vec![SampleId::new("sample:1").unwrap()],
                 x: NumericMatrix {
-                    values: vec![1.0, 2.0],
+                    values: vec![1.0, 2.0].into(),
                     rows: 1,
                     cols: 2,
                 },
@@ -3029,7 +3255,12 @@ mod envelope_attested_provider_tests {
             },
             prediction_view: None,
         };
-        assert_eq!(provider.numeric_view(&request).unwrap().fit, input.dataset);
+        let served = provider.numeric_view(&request).unwrap();
+        served.validate_for(&request).unwrap();
+        assert_eq!(served.fit, input.dataset);
+        // The rows of the input and of its views are the same numbers in memory.
+        let at = input.dataset.x.values.as_ptr();
+        assert_eq!(served.fit.x.values.as_ptr(), at);
 
         let mut wrong_fingerprint = input;
         wrong_fingerprint.data_content_fingerprint = "f".repeat(64);
@@ -3055,7 +3286,7 @@ mod envelope_attested_provider_tests {
     #[test]
     fn numeric_predict_content_profile_matches_the_python_reference_vector() {
         let fingerprint = numeric_predict_feature_content_fingerprint(&NumericMatrix {
-            values: vec![1.0, 2.0, 3.0, 4.0],
+            values: vec![1.0, 2.0, 3.0, 4.0].into(),
             rows: 2,
             cols: 2,
         })
@@ -3071,7 +3302,7 @@ mod envelope_attested_provider_tests {
     #[test]
     fn a_missing_value_has_one_fingerprint_and_an_infinite_one_is_refused() {
         let matrix = |cell| NumericMatrix {
-            values: vec![1.0, cell],
+            values: vec![1.0, cell].into(),
             rows: 1,
             cols: 2,
         };
@@ -3092,6 +3323,10 @@ mod envelope_attested_provider_tests {
         view.validate("rows", true).unwrap();
         view.y = Some(matrix(f64::NAN));
         assert!(view.validate("rows", true).is_err());
+        view.y = None;
+        view.x = matrix(f64::INFINITY);
+        let error = view.validate("rows", false).unwrap_err().to_string();
+        assert!(error.contains("infinite"), "{error}");
     }
 
     fn complete_envelope_with_target_free_fingerprint(

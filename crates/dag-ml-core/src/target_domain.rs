@@ -839,9 +839,9 @@ mod tests {
         ];
         ctx.collect_cross_fold_validation_scores(crate::fold::FoldPartitionMode::Partition)
             .unwrap();
-        ctx.collect_cross_fold_train_scores(RegressionMetricKind::BalancedAccuracy)
+        ctx.collect_cross_fold_train_scores(&RegressionMetricKind::BalancedAccuracy.into())
             .unwrap();
-        ctx.collect_cross_fold_test_scores(RegressionMetricKind::BalancedAccuracy)
+        ctx.collect_cross_fold_test_scores(&RegressionMetricKind::BalancedAccuracy.into())
             .unwrap();
         assert_eq!(ctx.score_collector.len(), 3);
         assert!(ctx.oof_average_blocks.is_empty());

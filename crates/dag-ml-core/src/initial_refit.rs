@@ -30,8 +30,8 @@ use crate::terminal_procedure::{
 use crate::training::{ArtifactLoadMode, TrainingDataIdentity};
 use crate::{
     require_terminal_predict_cohort, DataBinding, ExecutionPlan, ExternalDataPlanEnvelope,
-    PredictCohort, PredictionBlock, PredictionPartition, RefitArtifactRecord, ReplayDataIdentity,
-    ScoreSet, TerminalPredictionSelector, TrainingResourceLimits,
+    PredictCohort, PredictCohortRole, PredictionBlock, PredictionPartition, RefitArtifactRecord,
+    ReplayDataIdentity, ScoreSet, TerminalPredictionSelector, TrainingResourceLimits,
 };
 
 /// Version 2 has its states in base64 or beside its JSON, and signs their SHA-256 and size
@@ -416,9 +416,12 @@ pub struct InitialFullRefitPackage {
     pub resource_limits: Option<TrainingResourceLimits>,
     /// The sole concrete variant is an execution identity, not a CV selection.
     pub variant_id: VariantId,
+    /// Empty, as `training_relations`, in a package without samples, the form of a model in a
+    /// file: see [`Self::without_samples`].
     pub training_sample_ids: Vec<SampleId>,
     pub training_relations: Relations,
-    /// Reusable training schema/plan authority; a fresh V2 cohort is attached for PREDICT.
+    /// Reusable training schema/plan authority; a fresh V2 cohort is attached for PREDICT. It has
+    /// no relations in a package without samples.
     pub training_envelope: ExternalDataPlanEnvelope,
     /// Training content identities (feature and target proof) of a plan that
     /// fits or predicts. Empty for a procedure-only plan.
@@ -1283,35 +1286,7 @@ impl InitialFullRefitPackage {
                 "initial full-refit execution resources are invalid",
             ));
         }
-        let samples = self.training_sample_ids.iter().collect::<BTreeSet<_>>();
-        if samples.is_empty() || samples.len() != self.training_sample_ids.len() {
-            return Err(package_error(
-                "initial full-refit training_sample_ids must be non-empty and unique",
-            ));
-        }
-        self.training_relations.validate()?;
-        self.training_envelope.validate()?;
-        if self.training_envelope.schema_version != 1
-            || self.training_envelope.predict_cohort.is_some()
-            || self.training_envelope.coordinator_relations.as_ref()
-                != Some(&self.training_relations)
-        {
-            return Err(package_error(
-                "initial full-refit training envelope differs from its relations",
-            ));
-        }
-        if self
-            .training_relations
-            .records
-            .iter()
-            .map(|record| &record.sample_id)
-            .collect::<BTreeSet<_>>()
-            != samples
-        {
-            return Err(package_error(
-                "initial full-refit training samples differ from relations",
-            ));
-        }
+        self.validate_samples()?;
         let procedure_only = is_procedure_only_plan(&self.effective_plan)?;
         let data_only = is_data_only_plan(&self.effective_plan);
         let identities = content_identities(
@@ -1393,12 +1368,14 @@ impl InitialFullRefitPackage {
                 "initial full-refit data identities disagree on training relations",
             ));
         }
-        validate_procedure_references(
-            &self.effective_plan,
-            &self.procedure_references,
-            &relation_identities(Some(&self.training_relations)),
-            &self.training_sample_ids,
-        )?;
+        if !self.is_without_samples() {
+            validate_procedure_references(
+                &self.effective_plan,
+                &self.procedure_references,
+                &relation_identities(Some(&self.training_relations)),
+                &self.training_sample_ids,
+            )?;
+        }
         // A target role is proven by the attested target content of its input.
         if let Some(key) = procedure_target_keys(&self.effective_plan)?
             .iter()
@@ -1516,15 +1493,99 @@ impl InitialFullRefitPackage {
         Ok(())
     }
 
+    /// Whether the package is a model without the samples that trained it.
+    pub fn is_without_samples(&self) -> bool {
+        self.effective_plan.campaign.is_without_samples()
+    }
+
+    /// The training rows agree with each other, or none is there.
+    fn validate_samples(&self) -> Result<()> {
+        if self.is_without_samples() {
+            let none = self.training_sample_ids.is_empty()
+                && self.training_relations.records.is_empty()
+                && self.training_envelope.coordinator_relations.is_none()
+                && self.training_envelope.predict_cohort.is_none()
+                && self.procedure_references.is_empty();
+            return match none {
+                true => Ok(()),
+                false => Err(package_error(
+                    "a full-refit package without samples still names some",
+                )),
+            };
+        }
+        let samples = self.training_sample_ids.iter().collect::<BTreeSet<_>>();
+        if samples.is_empty() || samples.len() != self.training_sample_ids.len() {
+            return Err(package_error(
+                "initial full-refit training_sample_ids must be non-empty and unique",
+            ));
+        }
+        self.training_relations.validate()?;
+        self.training_envelope.validate()?;
+        if self.training_envelope.schema_version != 1
+            || self.training_envelope.predict_cohort.is_some()
+            || self.training_envelope.coordinator_relations.as_ref()
+                != Some(&self.training_relations)
+        {
+            return Err(package_error(
+                "initial full-refit training envelope differs from its relations",
+            ));
+        }
+        let related = self.training_relations.records.iter();
+        let related = related.map(|record| &record.sample_id);
+        if related.collect::<BTreeSet<_>>() != samples {
+            return Err(package_error(
+                "initial full-refit training samples differ from relations",
+            ));
+        }
+        Ok(())
+    }
+
+    /// This package without the samples of its training, for a file: see
+    /// [`PortablePredictorPackage::without_samples`](crate::PortablePredictorPackage::without_samples).
+    pub fn without_samples(&self, host: crate::HostRecord<'_>) -> Result<Self> {
+        if self.is_without_samples() {
+            return Ok(self.clone());
+        }
+        if !self.procedure_references.is_empty() {
+            return Err(package_error(
+                "a chart procedure reads its reference samples again, so its package keeps them",
+            ));
+        }
+        let mut package = self.clone();
+        let (plan, _) = crate::without_samples::without_samples(&self.effective_plan, None, host)?;
+        package.effective_plan_fingerprint = fingerprint(&plan, None)?;
+        package.effective_plan = plan;
+        package.training_sample_ids.clear();
+        package.training_relations = Relations::default();
+        package.training_envelope.coordinator_relations = None;
+        package.package_fingerprint = package.compute_fingerprint()?;
+        package.validate()?;
+        Ok(package)
+    }
+
     /// Attach an independent cohort to the closed training data-plan authority.
     pub fn predict_envelope(&self, cohort: PredictCohort) -> Result<ExternalDataPlanEnvelope> {
         self.validate()?;
         cohort.validate()?;
         let mut envelope = self.training_envelope.clone();
+        if self.is_without_samples() {
+            refuse_external_test(&cohort)?;
+            envelope.coordinator_relations = Some(cohort.relations.clone());
+        }
         envelope.schema_version = 2;
         envelope.predict_cohort = Some(cohort);
         envelope.validate()?;
         Ok(envelope)
+    }
+}
+
+/// Without its samples, a model cannot tell that a test is new to it.
+pub(crate) fn refuse_external_test(cohort: &PredictCohort) -> Result<()> {
+    match cohort.role {
+        PredictCohortRole::Inference => Ok(()),
+        PredictCohortRole::ExternalTest => Err(crate::without_samples::no_samples(
+            "whether the samples of an external test are new to the model cannot be checked",
+        )),
     }
 }
 
@@ -2152,7 +2213,13 @@ pub fn preflight_initial_full_refit_prediction(
 ) -> Result<()> {
     package.validate()?;
     require_terminal_predict_cohort(envelope)?;
-    let canonical_key = package.training_relations.fingerprint()?;
+    let canonical_key = match &envelope.predict_cohort {
+        Some(cohort) if package.is_without_samples() => {
+            refuse_external_test(cohort)?;
+            None
+        }
+        _ => Some(package.training_relations.fingerprint()?),
+    };
     let reference_keys = procedure_reference_keys(&package.effective_plan)?;
     refuse_paired_replay(&package.effective_plan)?;
     let training_relation = package
@@ -2169,7 +2236,7 @@ pub fn preflight_initial_full_refit_prediction(
         .ok_or_else(|| package_error("initial full-refit package has no data identity"))?;
     envelope.validate_external_test_training_authority(
         Some(training_relation),
-        Some(&canonical_key),
+        canonical_key.as_deref(),
         None,
     )?;
     if output_ids.is_empty() || output_ids.iter().collect::<BTreeSet<_>>().len() != output_ids.len()

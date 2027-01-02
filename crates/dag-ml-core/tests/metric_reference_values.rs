@@ -96,6 +96,32 @@ fn blocks(truth: &[Vec<f64>], predicted: &[Vec<f64>]) -> (PredictionBlock, Regre
     (predictions, targets)
 }
 
+/// The reference gives 0 by convention where these scores have no divisor. They are absent here.
+const UNDEFINED: [(&str, &str); 3] = [
+    ("one_predicted_class", "matthews_corrcoef"),
+    ("endpoints_and_one_observed_class", "matthews_corrcoef"),
+    ("endpoints_and_one_observed_class", "specificity"),
+];
+
+fn assert_score(
+    report: &RegressionMetricReport,
+    case: &str,
+    metric: &str,
+    expected: f64,
+    tolerance: f64,
+) {
+    if UNDEFINED.contains(&(case, metric)) {
+        assert!(
+            report.undefined_metrics.contains_key(metric),
+            "{case} {metric}"
+        );
+        assert!(!report.metrics.contains_key(metric), "{case} {metric}");
+    } else {
+        let context = format!("{case} {metric}");
+        assert_close(report.metrics[metric], expected, tolerance, &context);
+    }
+}
+
 fn kinds(names: &BTreeMap<String, f64>) -> Vec<RegressionMetricKind> {
     names
         .keys()
@@ -142,12 +168,8 @@ fn label_metrics_equal_scikit_learn() {
             score_regression_prediction_block(&predictions, &targets, &kinds(&case.expected))
                 .unwrap();
         for (metric, expected) in &case.expected {
-            assert_close(
-                report.metrics[metric],
-                *expected,
-                fixture.relative_tolerance,
-                &format!("{} {metric}", case.name),
-            );
+            let tolerance = fixture.relative_tolerance;
+            assert_score(&report, &case.name, metric, *expected, tolerance);
         }
     }
 }
@@ -177,12 +199,8 @@ fn decisions_from_probabilities_equal_scikit_learn_in_any_column_order() {
         )
         .unwrap();
         for (metric, expected) in &case.expected {
-            assert_close(
-                report.metrics[metric],
-                *expected,
-                fixture.relative_tolerance,
-                &format!("{} {metric}", case.name),
-            );
+            let tolerance = fixture.relative_tolerance;
+            assert_score(&report, &case.name, metric, *expected, tolerance);
         }
     }
 }

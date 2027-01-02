@@ -49,6 +49,12 @@ pub struct CandidateScore {
 }
 
 impl CandidateScore {
+    /// Why this score does not exist, when the scorer said it.
+    pub(crate) fn undefined(&self, metric: &str) -> Option<&str> {
+        let reasons = self.metadata.get("undefined_metrics")?;
+        reasons.get(metric)?.as_str()
+    }
+
     pub fn validate(&self) -> Result<()> {
         crate::campaign::refuse_retired_wire_keys(&self.metadata, "candidate metadata")?;
         if self.candidate_id.trim().is_empty() {
@@ -402,7 +408,14 @@ pub(crate) fn rank_candidates(
             )));
         }
         validate_candidate_metric_level(policy, candidate)?;
-        crate::metrics::refuse_undefined_candidate_r2(&policy.metric.name, candidate)?;
+        if let Some(reason) = candidate.undefined(&policy.metric.name) {
+            let place = format!(" for the candidate `{}`", candidate.candidate_id);
+            return Err(DagMlError::CampaignValidation(crate::metrics::no_choice(
+                &policy.metric.name,
+                &place,
+                Some(reason),
+            )));
+        }
         let score = candidate
             .metrics
             .get(&policy.metric.name)
@@ -528,25 +541,23 @@ pub(crate) fn compare_scores(
     left: &(String, f64),
     right: &(String, f64),
 ) -> Ordering {
-    compare_score_values(objective, left.1, right.1).then_with(|| {
-        match (
-            left.0.rsplit_once(":trial:"),
-            right.0.rsplit_once(":trial:"),
-        ) {
-            (Some((left_scope, left_id)), Some((right_scope, right_id)))
-                if left_scope == right_scope
-                    && (left_scope == "hpo" || left_scope.starts_with("hpo:scope:")) =>
-            {
-                match (left_id.parse::<u64>(), right_id.parse::<u64>()) {
-                    (Ok(left_id), Ok(right_id)) => {
-                        left_id.cmp(&right_id).then_with(|| left.0.cmp(&right.0))
-                    }
-                    _ => left.0.cmp(&right.0),
-                }
-            }
-            _ => left.0.cmp(&right.0),
-        }
-    })
+    compare_score_values(objective, left.1, right.1).then_with(|| compare_ids(&left.0, &right.0))
+}
+
+/// The order of candidates with the same score. The trials of a search have the order of their
+/// numbers.
+pub(crate) fn compare_ids(left: &str, right: &str) -> Ordering {
+    let trial = |id: &str| {
+        let (scope, number) = id.rsplit_once(":trial:")?;
+        let searched = scope == "hpo" || scope.starts_with("hpo:scope:");
+        let number = number.parse::<u64>().ok().filter(|_| searched)?;
+        Some((scope.to_string(), number))
+    };
+    let numbers = match (trial(left), trial(right)) {
+        (Some(left), Some(right)) if left.0 == right.0 => left.1.cmp(&right.1),
+        _ => Ordering::Equal,
+    };
+    numbers.then_with(|| left.cmp(right))
 }
 
 fn validate_candidate_metric_level(
@@ -710,52 +721,32 @@ mod tests {
     }
 
     #[test]
-    fn the_r2_of_a_single_row_ranks_no_candidate() {
+    fn an_undefined_score_ranks_no_candidate() {
         let mut policy = rmse_policy();
         policy.metric = SelectionMetric {
             name: "r2".to_string(),
             objective: MetricObjective::Maximize,
         };
-        let candidates = |rows: usize| {
-            [("model:a", 0.0), ("model:b", 1.0)].map(|(id, r2)| CandidateScore {
-                candidate_id: id.to_string(),
-                metrics: BTreeMap::from([("r2".to_string(), r2), ("rmse".to_string(), 1.0 - r2)]),
-                metadata: BTreeMap::from([
-                    ("row_count".to_string(), serde_json::json!(rows)),
-                    ("fold_id".to_string(), serde_json::json!("fold:3")),
-                ]),
-            })
-        };
-        let error = select_candidate(&policy, &candidates(1))
+        let candidates = [("model:a", 1.0), ("model:b", 2.0)].map(|(id, rmse)| CandidateScore {
+            candidate_id: id.to_string(),
+            metrics: BTreeMap::from([("rmse".to_string(), rmse)]),
+            metadata: BTreeMap::from([(
+                "undefined_metrics".to_string(),
+                serde_json::json!({"r2": crate::metrics::reason::CONSTANT_TRUTH}),
+            )]),
+        });
+        let error = select_candidate(&policy, &candidates)
             .unwrap_err()
             .to_string();
-        assert!(
-            error.contains(
-                "metric `r2` is undefined in validation fold `fold:3`, which has 1 row: R2 needs at least two; use `rmse`"
-            ),
-            "{error}"
-        );
-        for (policy, rows) in [(&policy, 2), (&rmse_policy(), 1)] {
-            let decision = select_candidate(policy, &candidates(rows)).unwrap();
-            assert_eq!(decision.selected_candidate_id, "model:b");
+        for part in [
+            "`r2` is undefined for the candidate `model:a`",
+            crate::metrics::reason::CONSTANT_TRUTH,
+            "selection={\"metric\": \"rmse\"}",
+        ] {
+            assert!(error.contains(part), "{part}: {error}");
         }
-        // The report of a fold with a constant truth has the three errors and no R2.
-        let mut constant = candidates(3);
-        for candidate in &mut constant {
-            candidate.metrics = ["mae", "mse", "rmse"]
-                .map(|name| (name.to_string(), 1.0))
-                .into();
-            candidate
-                .metadata
-                .insert("partition".to_string(), serde_json::json!("validation"));
-        }
-        let error = select_candidate(&policy, &constant)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("`fold:3`, which has 3 rows but a single true value of a target"),
-            "{error}"
-        );
+        let decision = select_candidate(&rmse_policy(), &candidates).unwrap();
+        assert_eq!(decision.selected_candidate_id, "model:a");
     }
 
     #[test]

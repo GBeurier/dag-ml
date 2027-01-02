@@ -321,10 +321,10 @@ mod tests {
         };
         assert_eq!(best("rmse"), "The lowest value is the best.");
         assert_eq!(best("r2"), "The highest value is the best.");
-        assert_eq!(
-            names("metric").len(),
-            crate::RegressionMetricKind::ALL.len()
-        );
+        // A bias has a sign and no best value.
+        let ranking = crate::RegressionMetricKind::ALL.into_iter();
+        let ranking = ranking.filter(|metric| metric.objective().is_some());
+        assert_eq!(names("metric").len(), ranking.count());
     }
 
     #[test]

@@ -376,12 +376,12 @@ impl RuntimeDataProvider for AttestedProvider {
                     .then(|| observed.iter().map(|&value| vec![value]).collect()),
                 sample_ids,
                 x: NumericMatrix {
-                    values: x,
+                    values: x.into(),
                     rows: row_count,
                     cols: self.numeric_feature_count,
                 },
                 y: include_targets.then_some(NumericMatrix {
-                    values: y,
+                    values: y.into(),
                     rows: row_count,
                     cols: 1,
                 }),
@@ -1295,6 +1295,7 @@ fn calibration_context(
         physical_sample_ids: point.sample_ids.clone(),
         origin_sample_ids,
         target_names: output.binding.target_names.clone(),
+        unnamed_samples: 0,
         manifest_fingerprint: String::new(),
     };
     cohort.manifest_fingerprint = cohort.compute_fingerprint().unwrap();
@@ -1504,12 +1505,14 @@ fn rebuild(fixture: &mut Fixture) {
     fixture.influence = influence_manifest(&fixture.request, &projection, &fixture.relations);
 }
 
-/// The JSON of an outcome has everything but the predictions of the folds.
+/// The JSON of an outcome has everything but the predictions of the folds and the record of the
+/// selection.
 fn assert_reloads(outcome: &TrainingOutcome) {
     let json = serde_json::to_string(outcome).unwrap();
     let mut reloaded = TrainingOutcome::from_json(&json).unwrap();
     assert_ne!(reloaded.fold_predictions, outcome.fold_predictions);
     reloaded.fold_predictions = outcome.fold_predictions.clone();
+    reloaded.selection = outcome.selection.clone();
     assert_eq!(&reloaded, outcome);
 }
 
@@ -2305,15 +2308,6 @@ fn a_stack_is_left_out_when_one_of_its_members_fails() {
     )));
 }
 
-/// Whether a report keeps its R2 for a constant truth. A single validation fold does not.
-fn keeps_r2_of_constant_truth(report: &RegressionMetricReport) -> bool {
-    report.partition != PredictionPartition::Validation
-        || report
-            .fold_id
-            .as_ref()
-            .is_some_and(|fold| matches!(fold.as_str(), "avg" | "w_avg"))
-}
-
 #[test]
 fn native_training_refit_and_no_refit_are_deterministic_and_auditable() {
     let refit = fixture(true, false);
@@ -2352,12 +2346,16 @@ fn native_training_refit_and_no_refit_are_deterministic_and_auditable() {
                 assert_eq!(report.partition, PredictionPartition::Validation);
                 assert_eq!(report.level, PredictionLevel::Sample);
                 assert_eq!(report.target_names, ["protein"]);
-                // Every true value is zero, so the fold reports have no R2.
-                let mut expected = vec!["mae", "mae:protein", "mse", "mse:protein"];
-                if keeps_r2_of_constant_truth(report) {
-                    expected.extend(["r2", "r2:protein"]);
-                }
-                expected.extend(["rmse", "rmse:protein"]);
+                // Every true value is zero, so no report has an R2.
+                assert!(report.undefined_metrics.contains_key("r2"));
+                let expected = [
+                    "mae",
+                    "mae:protein",
+                    "mse",
+                    "mse:protein",
+                    "rmse",
+                    "rmse:protein",
+                ];
                 assert_eq!(
                     report
                         .metrics
@@ -3049,6 +3047,7 @@ fn native_calibration_refuses_training_cohort_reuse() {
         physical_sample_ids: point.sample_ids.clone(),
         origin_sample_ids: Vec::new(),
         target_names: replay.outputs[0].binding.target_names.clone(),
+        unnamed_samples: 0,
         manifest_fingerprint: String::new(),
     };
     cohort.manifest_fingerprint = cohort.compute_fingerprint().unwrap();
@@ -3087,6 +3086,40 @@ fn native_calibration_refuses_training_cohort_reuse() {
         "{error}"
     );
     assert!(source.conformal_calibration.is_none());
+}
+
+/// The package of a file, read again, which names none of the training samples of `source`.
+fn without_samples(
+    package: &PortablePredictorPackage,
+    source: &TrainingOutcome,
+) -> PortablePredictorPackage {
+    let alone = package.without_samples(HostRecord::default()).unwrap();
+    let text = serde_json::to_string(&alone).unwrap();
+    let influence = package.training_influence.as_ref().unwrap();
+    for entry in &influence.entries {
+        for sample_id in &entry.physical_sample_ids {
+            assert!(!text.contains(&format!("\"{sample_id}\"")), "{sample_id}");
+        }
+    }
+    assert!(alone.influences().is_none());
+    assert_eq!(
+        alone.training_outcome.outcome_fingerprint,
+        source.outcome_fingerprint
+    );
+    // A second call changes nothing.
+    assert_eq!(alone.without_samples(HostRecord::default()).unwrap(), alone);
+    PortablePredictorPackage::from_json(&text).expect("read the package again")
+}
+
+fn load_from(
+    package: PortablePredictorPackage,
+    store: &InMemoryArtifactStore,
+) -> LoadedPredictor<HandleRef> {
+    let handle = |record: &RefitArtifactRecord| {
+        let stored = store.get(&record.artifact.id);
+        Ok(stored.expect("the state of the fit").handle.clone())
+    };
+    package.load_with(handle).unwrap()
 }
 
 #[test]
@@ -3467,6 +3500,43 @@ fn loaded_v2_conformal_package_replays_intervals_and_rejects_resigned_tampering(
     target_free_replay
         .validate_against_package(loaded.package(), &production_request)
         .unwrap();
+
+    // The form of a file gives the same predictions and intervals, and names no sample.
+    let alone = without_samples(&package, &source);
+    let calibration = alone.conformal_calibration.as_ref().unwrap();
+    assert_eq!(calibration.sample_count(), 4);
+    assert!(calibration.sample_ids.is_empty());
+    let text = serde_json::to_string(&alone).unwrap();
+    for sample_id in &calibration_sample_ids {
+        assert!(!text.contains(sample_id.as_str()), "{sample_id}");
+    }
+    let alone = load_from(alone, &store);
+    let answer = execute_loaded_predictor_replay(LoadedPredictorReplayInput {
+        predictor: &alone,
+        request: &production_request,
+        outcome_id: "replay:loaded.conformal.v2".to_string(),
+        run_id: RunId::new("run:loaded.conformal.v2").unwrap(),
+        controllers: &controllers,
+        data_provider: &provider(&fixture),
+        data_envelopes: &production_envelopes,
+        warnings: Vec::new(),
+        diagnostics: BTreeMap::new(),
+    })
+    .expect("replay of a package without samples");
+    assert_eq!(answer.outputs, replay.outputs);
+    // The calibration without its samples has another fingerprint, and the same intervals.
+    let intervals = |blocks: &[ConformalIntervalBlock]| {
+        let found = blocks
+            .iter()
+            .map(|block| (block.sample_ids.clone(), block.intervals.clone()));
+        found.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        intervals(&answer.conformal_intervals),
+        intervals(&replay.conformal_intervals)
+    );
+    let shown = build_conformal_presentation_v1(alone.package(), &production_request, &answer);
+    assert_eq!(shown.unwrap().intervals, presentation.intervals);
 
     let mut deleted = replay.clone();
     deleted.conformal_intervals.clear();
@@ -4203,12 +4273,8 @@ fn training_report_families_follow_each_bound_output_in_a_mixed_operation() {
             &["accuracy", "balanced_accuracy", "f1"]
         } else {
             assert_eq!(report.producer_node, node("model:base"));
-            // Every true value is zero, so the fold reports have no R2.
-            if keeps_r2_of_constant_truth(report) {
-                &["mae", "mse", "r2", "rmse"]
-            } else {
-                &["mae", "mse", "rmse"]
-            }
+            // Every true value is zero, so no report has an R2.
+            &["mae", "mse", "rmse"]
         };
         assert_eq!(
             report
@@ -4501,10 +4567,11 @@ fn training_outcome_checks_required_family_and_each_provided_metric() {
                 "missing required {missing}"
             );
         }
-        for name in ["unknown_metric", "rmse:unknown_target"] {
+        // A name that this crate does not know is a metric of the host, which alone can compute it.
+        for (name, known) in [("rmse:unknown_target", false), ("metric_of_the_host", true)] {
             let mut supplied = required.clone();
             supplied.insert(name.into(), 0.0);
-            assert!(with_metrics(supplied).validate().is_err());
+            assert_eq!(with_metrics(supplied).validate().is_ok(), known, "{name}");
         }
         let mut supplied = required.clone();
         let metric = supplied.values_mut().next().unwrap();
@@ -6302,6 +6369,26 @@ fn loaded_stacking_predict_recomputes_fresh_cohort_without_training_cache() {
     );
     assert_eq!(fresh_state.count(Phase::Predict, "transform:snv"), 1);
     assert_eq!(fresh_state.count(Phase::Predict, "model:base"), 1);
+
+    let alone = load_from(without_samples(&package, &source), &artifact_store);
+    assert!(alone
+        .package()
+        .execution_bundle
+        .prediction_caches
+        .is_empty());
+    let answer = execute_loaded_predictor_replay(LoadedPredictorReplayInput {
+        predictor: &alone,
+        request: &replay_request(&source, Phase::Predict),
+        outcome_id: "replay:loaded.stacking.fresh".to_string(),
+        run_id: RunId::new("run:loaded.stacking.fresh").unwrap(),
+        controllers: &fresh_controllers,
+        data_provider: &provider(&fixture),
+        data_envelopes: &replay_envelopes_with_relations(&source, &fresh_relations),
+        warnings: Vec::new(),
+        diagnostics: BTreeMap::new(),
+    })
+    .expect("replay of a stack without samples");
+    assert_eq!(answer.outputs, replay.outputs);
 }
 
 #[cfg(dag_ml_workspace_contract_fixtures)]
@@ -6746,10 +6833,11 @@ fn holdout_refit_scope_selects_on_the_holdout_and_refits_on_its_training_rows_on
         let package = outcome.to_portable_predictor_package("package:holdout", mode, load);
         let package = package.unwrap();
         let select = |entry: &&TrainingInfluenceEntry| entry.scope_id.starts_with("select:");
-        let entries = package.training_influence.entries.iter();
+        let entries = package.training_influence.as_ref().unwrap().entries.iter();
         assert_eq!(entries.filter(select).count(), 1);
         let seen = package
             .influences()
+            .unwrap()
             .flat_map(|entry| entry.physical_sample_ids.clone());
         Vec::from_iter(seen.collect::<BTreeSet<_>>())
     };

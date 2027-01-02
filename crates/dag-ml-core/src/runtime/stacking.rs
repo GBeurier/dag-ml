@@ -1003,6 +1003,10 @@ pub(crate) fn nested_residual_targets(
     scope: &PhaseScope,
     nested: Option<&NestedStackingInput<'_>>,
 ) -> Result<Option<crate::residual::ResidualTargetSet>> {
+    // A prediction has no target to compute, and the plan of a stored model has no fold.
+    if !scope.phase.is_training() {
+        return Ok(None);
+    }
     let campaign = match nested_stacking_campaign_plan_for_node(plan, node_plan.node_id.clone())? {
         Some(campaign)
             if campaign.kind == NestedMetaKind::Residual

@@ -932,7 +932,7 @@ pub(crate) fn rank_mixed_columns(
                     && r.level == PredictionLevel::Sample
                     && r.fold_id.as_ref().is_some_and(|id| folds.contains(id))
             }) {
-                let undefined = report.refuse_undefined_fold_r2(&metric);
+                let undefined = report.refuse_undefined(&metric);
                 if ranks {
                     undefined?;
                     if reported_score(&report.metrics, &metric).is_some() {
@@ -1577,7 +1577,7 @@ impl StackingFoldSelectionRequest {
             })
             .collect::<Vec<_>>();
         for report in &validation {
-            report.refuse_undefined_fold_r2(&self.metric)?;
+            report.refuse_undefined(&self.metric)?;
         }
         let scores = self
             .fold_ids
@@ -1653,7 +1653,7 @@ impl StackingProducerSelectionRequest {
                 && fold.is_some_and(|fold| folds.as_ref().is_none_or(|ids| ids.contains(fold)))
                 && (self.variant_id.is_none() || report.variant_id == self.variant_id)
             {
-                report.refuse_undefined_fold_r2(&self.metric)?;
+                report.refuse_undefined(&self.metric)?;
             }
         }
         let reports = self.reports.iter().map(|report| StackingWeightReport {
@@ -1903,7 +1903,7 @@ pub(crate) fn stacking_model_weights(
                 .is_some_and(|fold| folds.is_none_or(|ids| ids.contains(fold)))
             && variant.is_none_or(|id| report.variant_id.as_ref() == Some(id))
     }) {
-        report.refuse_undefined_fold_r2(metric)?;
+        report.refuse_undefined(metric)?;
     }
     let producers = blocks
         .iter()

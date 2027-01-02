@@ -90,14 +90,42 @@ pub struct IntervalObjective {
 
 impl HostHpoSearchRequest {
     /// The name of the score of a trial.
-    pub(super) fn objective_name(&self) -> &'static str {
+    pub(super) fn objective_name(&self) -> &str {
         let intervals = self.intervals.as_ref();
-        intervals.map_or(self.metric.name(), |own| own.metric.name())
+        intervals.map_or(&self.metric, |own| own.metric.name())
     }
 
+    /// The direction of a metric of the host is the one that the request says.
     pub(super) fn objective(&self) -> MetricObjective {
-        let intervals = self.intervals.as_ref();
-        intervals.map_or(self.metric.objective(), |own| own.metric.objective())
+        if let Some(own) = &self.intervals {
+            return own.metric.objective();
+        }
+        let known = RegressionMetricKind::from_name(&self.metric);
+        let known = known.and_then(RegressionMetricKind::objective);
+        known.unwrap_or(self.direction)
+    }
+
+    /// The metric of the trials, and what their reports score. The scales of the targets come from
+    /// the training rows of `plan`, and every trial has the same ones.
+    pub(super) fn scoring(
+        &self,
+        plan: &ExecutionPlan,
+        controllers: &RuntimeControllerRegistry,
+        provider: &dyn RuntimeDataProvider,
+    ) -> Result<(Criterion, TrainingScoreKinds)> {
+        let intervals = self.intervals.is_some();
+        let criterion = match intervals {
+            true => controllers.metric(&self.metric)?,
+            false => controllers.criterion(&SelectionMetric {
+                name: self.metric.clone(),
+                objective: self.direction,
+            })?,
+        };
+        let mut kinds = TrainingScoreKinds::default().selecting(&criterion);
+        if !intervals {
+            kinds.measure_scales(plan, provider)?;
+        }
+        Ok((criterion, kinds))
     }
 
     /// Replace the scores of a finished trial by the measure of its intervals. The other scores
@@ -200,6 +228,7 @@ impl HostHpoSearchRequest {
         for report in &mut context.score_collector {
             if report.producer_node == *target && report.partition == validation {
                 report.metrics = BTreeMap::from([(intervals.metric.name().to_owned(), score)]);
+                report.undefined_metrics.clear();
             }
         }
         Ok(())

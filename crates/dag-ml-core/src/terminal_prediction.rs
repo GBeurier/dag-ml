@@ -673,6 +673,14 @@ impl RuntimeDataProvider for BorrowedRuntimeDataProvider<'_> {
         self.0.source_presence(binding, phase, source)
     }
 
+    fn training_targets(
+        &self,
+        binding: &crate::data::DataBinding,
+        samples: &[crate::ids::SampleId],
+    ) -> Result<Option<crate::runtime::TrainingTargets>> {
+        self.0.training_targets(binding, samples)
+    }
+
     fn numeric_view_capability(&self) -> Result<()> {
         self.0.numeric_view_capability()
     }

@@ -112,7 +112,7 @@ impl DslTrainingRecipe {
                 collect_compat_dsl_warnings(|| parse_pipeline_dsl_json_in_written_order(&bytes));
             let mut spec = resolve_pipeline_dsl_minimal_aliases(&spec?, &registry)?;
             let mut lowered = spec.steps.clone();
-            let mut stack = StackLowering::new(&data, RegressionMetricKind::Rmse, false);
+            let mut stack = StackLowering::new(&data, Some(RegressionMetricKind::Rmse), false);
             // What it refuses, the compiler refuses with the facts of the data.
             let read = stack.lower(&mut lowered, "dsl", false);
             let trained = read.ok().and_then(|()| stack.finals());

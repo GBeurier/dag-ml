@@ -9,11 +9,25 @@ fn fixture(name: &str) -> String {
 
 /// `classes` holds the class labels, separated by spaces.
 fn compile(task: TrainingTask, classes: &str, selection: Value) -> Result<TrainingRequest> {
+    compile_targets(task, classes, selection, 1)
+}
+
+fn compile_targets(
+    task: TrainingTask,
+    classes: &str,
+    selection: Value,
+    targets: usize,
+) -> Result<TrainingRequest> {
     let manifests: Vec<ControllerManifest> =
         serde_json::from_str(&fixture("dsl_training_controllers.v1.json")).unwrap();
     let mut facts = TrainingDataFacts::from_json(&fixture("dsl_training_data.v1.json")).unwrap();
     facts.task = task;
     facts.targets[0].class_labels = classes.split_whitespace().map(str::to_string).collect();
+    for index in 1..targets {
+        let mut target = facts.targets[0].clone();
+        target.name = format!("{} {index}", target.name);
+        facts.targets.push(target);
+    }
     let mut recipe = json!({
         "schema": "dag-ml.pipeline-dsl.v1",
         "dsl": [{"model": "toy:ridge"}]
@@ -61,6 +75,32 @@ fn each_task_has_its_default_metric() {
         assert_eq!(
             options.selection.evaluation_scope,
             Some(EvaluationScope::Oof)
+        );
+    }
+}
+
+#[test]
+fn several_targets_are_ranked_by_the_scaled_error_unless_the_recipe_names_a_metric() {
+    for (selection, metric) in [
+        (Value::Null, "rmse_scaled"),
+        (json!({"metric": "rmse"}), "rmse"),
+    ] {
+        let request = compile_targets(TrainingTask::Regression, "", selection, 2).unwrap();
+        let chosen = &request.options.selection.metric;
+        assert_eq!(chosen.name, metric);
+        assert_eq!(chosen.objective, MetricObjective::Minimize);
+    }
+}
+
+#[test]
+fn a_metric_of_the_host_keeps_its_name_and_its_direction() {
+    for objective in [MetricObjective::Maximize, MetricObjective::Minimize] {
+        let selection = json!({"metric": "protein yield", "direction": objective});
+        let options = compile(TrainingTask::Regression, "", selection).unwrap();
+        let chosen = options.options.selection.metric;
+        assert_eq!(
+            (chosen.name.as_str(), chosen.objective),
+            ("protein yield", objective)
         );
     }
 }

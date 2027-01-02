@@ -9,7 +9,6 @@ use super::*;
 
 use crate::error::TrainingRecipeRefusal;
 use crate::estimator_role::ESTIMATOR_METHOD_PARAM;
-use crate::metrics::RegressionMetricKind;
 use crate::runtime::HostHpoFoldReduction;
 use crate::split::given_scope_folds;
 use crate::training::PredictionKind;
@@ -148,7 +147,7 @@ impl DslFinetuneOptions {
     pub(super) fn take(
         raw: &mut serde_json::Value,
         path: &str,
-        task: TrainingTask,
+        data: &TrainingDataFacts,
     ) -> Result<Vec<(String, Self)>> {
         let mut found = Vec::<TakenSearch>::new();
         let root = match raw.is_array() {
@@ -157,14 +156,14 @@ impl DslFinetuneOptions {
         };
         take_options(raw, &root, &mut found)?;
         let read = |(path, value, of_step): TakenSearch| {
-            let mut options = Self::read(value, &path, task)?;
+            let mut options = Self::read(value, &path, data)?;
             options.step_params.retain(|name| of_step.contains(name));
             Ok((path, options))
         };
         found.into_iter().map(read).collect()
     }
 
-    fn read(value: serde_json::Value, path: &str, task: TrainingTask) -> Result<Self> {
+    fn read(value: serde_json::Value, path: &str, data: &TrainingDataFacts) -> Result<Self> {
         let refuse = |detail: String| Err(refuse_finetune(path, detail));
         let serde_json::Value::Object(mut fields) = value else {
             return refuse("write an object with `model_params`".into());
@@ -256,18 +255,18 @@ impl DslFinetuneOptions {
             }
         }
         search.admit().map_err(at_step(path))?;
-        let default = default_metric(task);
+        let default = default_metric(data);
         let (name, direction) = (search.metric.as_ref(), search.direction);
         let metric =
-            read_metric(path, "direction", name, direction, default).map_err(at_step(path))?;
-        let kind = match task {
+            read_metric(path, "direction", name, direction, &default).map_err(at_step(path))?;
+        let kind = match data.task {
             TrainingTask::Regression => PredictionKind::RegressionPoint,
             TrainingTask::Classification => PredictionKind::ClassLabel,
         };
-        RegressionMetricKind::resolve_for_prediction_kind(metric.name(), metric.objective(), kind)
-            .map_err(|error| refuse_finetune(path, refusal_detail(error)))?;
-        search.metric = Some(metric.name().into());
-        search.direction = Some(metric.objective());
+        let admitted = metric.admit(kind);
+        admitted.map_err(|error| refuse_finetune(path, refusal_detail(error)))?;
+        search.metric = Some(metric.name);
+        search.direction = Some(metric.objective);
         Ok(Self {
             search,
             eval_mode,

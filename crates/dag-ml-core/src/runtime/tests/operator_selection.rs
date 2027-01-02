@@ -1172,11 +1172,13 @@ fn multi_operator_select_pools_oof_rows_with_branch_scoped_ids() {
     left_weighted.predictions.fold_id = Some(FoldId::new("w_avg").unwrap());
     let mut right_weighted = right_average.clone();
     right_weighted.predictions.fold_id = Some(FoldId::new("w_avg").unwrap());
+    let mut ctx = RunContext::new(RunId::new("run:operator.pool").unwrap(), Some(7));
+    ctx.oof_average_blocks = vec![left_average, right_average, left_weighted, right_weighted];
     let score = pooled_operator_candidate_score(
         &variant,
         &models,
-        &[left_average, right_average, left_weighted, right_weighted],
-        RegressionMetricKind::Rmse,
+        &ctx,
+        &RegressionMetricKind::Rmse.into(),
     )
     .unwrap();
     assert!((score.metrics["rmse"] - 3.0_f64.sqrt()).abs() < 1e-12);
@@ -1321,7 +1323,7 @@ fn multi_operator_select_scores_each_pruned_combination_and_refits_winner() {
                     validity_masks: None,
                     target_names: Vec::new(),
                 };
-                let report = score_regression_aggregated_block(
+                let report = crate::metrics::score_regression_aggregated_block(
                     &block,
                     &truth,
                     &[RegressionMetricKind::Rmse],

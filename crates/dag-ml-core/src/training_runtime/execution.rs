@@ -98,7 +98,10 @@ struct RankedVariants<'a> {
     union: Option<&'a crate::training::OperatorUnion>,
     training_influence: Shared<TrainingInfluenceManifest>,
     selection: VariantSelectionOutcome,
-    selection_metric: RegressionMetricKind,
+    selection_metric: Criterion,
+    /// What the ordinary reports of the run score, with the scales of its targets.
+    kinds: crate::runtime::TrainingScoreKinds,
+    record: SelectionRecord,
     metric_level: PredictionLevel,
     selection_output_id: String,
     selection_producer: NodeId,
@@ -257,7 +260,8 @@ fn execute_ranks(
         ));
     }
     let workers = training_workers(input.request, &projection, &support)?;
-    let selection_metric = parse_selection_metric(input.request)?;
+    let selection_metric = input.controllers.criterion(&input.request.options.selection.metric)?;
+    let ranking = &input.request.options.selection.metric;
     let metric_level = effective_selection_metric_level(input.request)?;
     let selection_output = projection
         .outputs
@@ -271,7 +275,19 @@ fn execute_ranks(
     let selection_output_id = selection_output.output_id.clone();
     let selection_producer = selection_output.node_id.clone();
     let selection_producer_port = selection_output.port_name.clone();
-    validate_selection_prediction_kind(selection_metric, selection_output.prediction_kind)?;
+    selection_metric.admit(selection_output.prediction_kind)?;
+    let mut kinds = crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs)
+        .selecting(&selection_metric);
+    for metric in criteria.iter().filter_map(|one| one.metric.as_ref()) {
+        metric.admit(selection_output.prediction_kind)?;
+        // An HPO study ranks its trials by its own metric alone.
+        if native_hpo_descriptor.is_some() {
+            continue;
+        }
+        kinds = kinds.selecting(&input.controllers.criterion(metric)?);
+    }
+    // No fit sees the scales: they are known here, before the first candidate.
+    kinds.measure_scales(&projection.plan, input.data_provider)?;
     let singleton = native_hpo_descriptor.is_none() && projection.plan.variants.len() == 1;
     let rank = input.request.options.selection.requested_rank.unwrap_or(1);
     let mut retained = crate::cv_refit::RetainedCv::for_rank(rank).by(criteria);
@@ -291,9 +307,7 @@ fn execute_ranks(
         run_id: &input.run_id,
         seed: input.request.options.seed,
         limits: &input.request.options.resources,
-        kinds: crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs)
-                    .selecting(parse_selection_metric(input.request).ok())
-                    .selecting_all(criteria.iter().filter_map(|one| one.metric)),
+        kinds: kinds.clone(),
         warm_start_folds: match input.request.options.refit {
             true => warm_start_folds,
             false => BTreeMap::new(),
@@ -307,9 +321,7 @@ fn execute_ranks(
         .map_or((&projection.plan, &[][..]), |(plan, models)| (plan, models.as_slice()));
     let compared = ComparedVariants::of(candidates, models, &selection_producer, &unpredicted)?;
     for criterion in criteria {
-        let metric = criterion.metric.unwrap_or(selection_metric);
-        validate_selection_prediction_kind(metric, selection_output.prediction_kind)?;
-        if !criterion.follows(selection_metric) && !compared.uncompared.is_empty() {
+        if !criterion.follows(ranking) && !compared.uncompared.is_empty() {
             return Err(DagMlError::RuntimeValidation(
                 "the variants do not predict the same rows, so only the metric and the ranking of the selection can compare them: remove `ranking` and `metric` from `refit`".into(),
             ));
@@ -317,7 +329,7 @@ fn execute_ranks(
     }
     let mut select = |fit: &mut CandidateFit<'_>| {
         select_training_variants(candidates, models, &input.run_id, input.request.options.seed,
-            selection_metric, &selection_producer, selection_producer_port.as_str(), metric_level,
+            &selection_metric, &selection_producer, selection_producer_port.as_str(), metric_level,
             &mut retained, &compared, |plan, ctx| {
                 maker.prepare(ctx);
                 let searches = match FoldSearches::applies(plan)? {
@@ -340,6 +352,8 @@ fn execute_ranks(
                     .into(),
             ));
         }
+        let trial_metric = selection_metric.native();
+        let trial_metric = trial_metric.expect("the preflight admits metrics of this library only");
         let hpo_execution = HpoExecutionContext {
             request: input.request,
             projection: &projection,
@@ -352,7 +366,7 @@ fn execute_ranks(
         if descriptor.schema_version == 3 {
             let (plan, selection, state) = hpo_execution.execute_fold_studies(
                 descriptor,
-                selection_metric,
+                trial_metric,
                 &selection_producer,
                 &selection_producer_port,
                 &input.run_id,
@@ -363,16 +377,14 @@ fn execute_ranks(
         } else {
             let (context, previous_resume_state) = hpo_execution.runtime_context(
                 descriptor,
-                selection_metric,
+                trial_metric,
                 &selection_producer,
                 &selection_producer_port,
             )?;
             let mut campaign_context =
                 RunContext::new(input.run_id.clone(), Some(input.request.options.seed));
             campaign_context.resource_limits = Some(input.request.options.resources.clone());
-            campaign_context.training_score_kinds =
-                crate::runtime::training_score_kinds(&input.request.graph, &projection.outputs)
-                    .selecting(parse_selection_metric(input.request).ok());
+            campaign_context.training_score_kinds = kinds.clone();
             let campaign = SequentialScheduler.execute_hpo_campaign(
                 &projection.plan,
                 input.controllers,
@@ -440,12 +452,20 @@ fn execute_ranks(
     if let Some(searches) = &mut fold_searches {
         warnings.append(&mut searches.warnings);
     }
-    let shared = RankedVariants {
+    let folds = projection.plan.fold_set.iter().flat_map(|set| &set.folds);
+    let validated = folds.flat_map(|fold| &fold.validation_sample_ids);
+    let validated = validated.collect::<BTreeSet<_>>().len();
+    let record = SelectionRecord::of(&selection, kinds.further.scales.as_deref(), |chosen| {
+        compared.common_rows(validated, chosen)
+    });
+    let mut shared = RankedVariants {
         projection,
         union: union.as_ref(),
         training_influence: runtime_training_influence,
         selection,
         selection_metric,
+        kinds,
+        record,
         metric_level,
         selection_output_id,
         selection_producer,
@@ -459,12 +479,33 @@ fn execute_ranks(
         compared,
     };
     let mut ranks = Vec::new();
-    if criteria.len() > 1 || criteria.iter().any(|one| !one.follows(selection_metric) || one.top_k > 1) || each_model {
+    let mut refits = Vec::new();
+    if criteria.len() > 1 || criteria.iter().any(|one| !one.follows(ranking) || one.top_k > 1) || each_model {
         let candidates = &shared.selection.decision.ranked_candidates;
         let rank = |id: &str| candidates.iter().position(|one| one.candidate_id == id);
-        let chosen = retained.chosen(selection_metric, |id| rank(id).is_some());
-        ranks.extend(chosen.iter().filter_map(|id| rank(id)).map(|place| place + 1));
+        for chosen in retained.chosen(ranking, |id| rank(id).is_some())? {
+            ranks.extend(rank(&chosen.candidate_id).map(|place| place + 1));
+            refits.push(chosen);
+        }
     }
+    let options = &input.request.options;
+    if options.refit && refits.is_empty() {
+        let rank = options.selection.requested_rank.unwrap_or(1);
+        let selected = shared.selection.decision.ranked_candidates.get(rank - 1);
+        refits.extend(selected.map(|selected| crate::cv_refit::ChosenRefit {
+            candidate_id: selected.candidate_id.clone(),
+            selected_by: RefitCriterion::best(1).score_name(ranking),
+        }));
+    }
+    shared.record.refits = refits
+        .into_iter()
+        .map(|chosen| {
+            Ok(SelectedRefit {
+                variant_id: VariantId::new(chosen.candidate_id)?,
+                selected_by: chosen.selected_by,
+            })
+        })
+        .collect::<Result<_>>()?;
     // The first outcome takes the artifacts and the identity of the run, and comes last.
     let first = (!ranks.is_empty()).then(|| ranks.remove(0)).filter(|rank| *rank != 1);
     let mut others = Vec::new();
@@ -518,6 +559,8 @@ fn complete_rank(
         training_influence: runtime_training_influence,
         selection,
         selection_metric,
+        kinds,
+        record,
         metric_level,
         selection_output_id,
         selection_producer,
@@ -636,9 +679,7 @@ fn complete_rank(
     } else {
         let mut ctx = RunContext::new(input.run_id.clone(), Some(request.options.seed));
         ctx.resource_limits = Some(request.options.resources.clone());
-        ctx.training_score_kinds =
-            crate::runtime::training_score_kinds(&request.graph, &projection.outputs)
-                    .selecting(parse_selection_metric(request).ok());
+        ctx.training_score_kinds = kinds;
         ctx.variant_id = Some(selected_variant_id.clone());
         ctx.warm_start_folds = crate::dsl::warm_start_folds(&effective_plan)?;
         ctx.fold_models = fold_models;
@@ -660,7 +701,7 @@ fn complete_rank(
         };
         ctx.collect_cross_fold_validation_scores_for_target(
             plan_oof_partition_mode(&effective_plan),
-            selection_metric,
+            &selection_metric,
             Some(&selection_producer),
         )?;
         (ctx, results)
@@ -763,8 +804,8 @@ fn complete_rank(
     // score contract and keeps its existing validation-only ScoreSet.
     let mut reports = selection.selection.validation_reports;
     if native_hpo_descriptor.is_none() {
-        selected_ctx.collect_cross_fold_train_scores(selection_metric)?;
-        selected_ctx.collect_cross_fold_test_scores(selection_metric)?;
+        selected_ctx.collect_cross_fold_train_scores(&selection_metric)?;
+        selected_ctx.collect_cross_fold_test_scores(&selection_metric)?;
         reports.extend(
             selected_ctx
                 .score_collector
@@ -1080,6 +1121,7 @@ fn complete_rank(
         variant_records: selection.selection.variant_records,
         fold_searches,
         fold_predictions: FoldPredictions::default(),
+        selection: None,
         holdout,
         outcome_fingerprint: zero_fingerprint(),
     };
@@ -1106,6 +1148,7 @@ fn complete_rank(
         |_| true,
     ));
     outcome.fold_predictions = FoldPredictions(fold_predictions);
+    outcome.selection = Some(record);
     *input.artifact_store = staged_artifact_store;
     Ok((outcome, without_refit.into_inner()))
 }

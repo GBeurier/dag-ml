@@ -219,6 +219,7 @@ impl SequentialScheduler {
                 }
             }
         }
+        let (metric, kinds) = request.scoring(plan, controllers, provider)?;
         let mut previous = None;
         let mut reusable_plan = None;
         let mut operator_failure = None;
@@ -253,7 +254,7 @@ impl SequentialScheduler {
                 variant.seed.or(plan.campaign.root_seed),
             );
             context.variant_id = Some(variant.variant_id.clone());
-            context.training_score_kinds = TrainingScoreKinds::searching(request.metric);
+            context.training_score_kinds = kinds.clone();
             context.resource_limits = crate::python_torch_profile::torch_resources(&candidate_plan);
             let candidate_provider = provider_factory
                 .map(|factory| factory.create(trial_index))
@@ -339,7 +340,7 @@ impl SequentialScheduler {
                 }
                 context.collect_cross_fold_validation_scores_for_target(
                     plan_oof_partition_mode(plan),
-                    request.metric,
+                    &metric,
                     Some(&request.target_node),
                 )?;
                 request.measure_intervals(&candidate_plan, &mut context)?;
@@ -752,6 +753,7 @@ impl SequentialScheduler {
             }
         }
         let mut operator_failure = None;
+        let mut scoring = None;
         while next < request.trial_budget && status == HostHpoSearchStatus::Running {
             Observer::start_trials(next);
             let phase = request.phase_index(next);
@@ -786,15 +788,24 @@ impl SequentialScheduler {
                 );
                 context.resource_limits = parallel_resources.clone();
                 context.variant_id = Some(variant.variant_id.clone());
-                context.training_score_kinds = TrainingScoreKinds::searching(request.metric);
+                let provider = provider_factory.create(next)?;
+                let controllers = controller_factory.create(next)?;
+                let (_, kinds) = match &scoring {
+                    Some(known) => known,
+                    None => {
+                        let found = request.scoring(plan, &controllers, provider.as_ref())?;
+                        scoring.insert(found)
+                    }
+                };
+                context.training_score_kinds = kinds.clone();
                 pending.push((
                     next,
                     params,
                     variant,
                     candidate_plan,
                     context,
-                    provider_factory.create(next)?,
-                    controller_factory.create(next)?,
+                    provider,
+                    controllers,
                 ));
                 next += 1;
             }
@@ -807,6 +818,7 @@ impl SequentialScheduler {
                 status = HostHpoSearchStatus::Exhausted;
                 break;
             }
+            let (metric, _) = scoring.as_ref().expect("a trial is pending");
             let (events_tx, events_rx) = std::sync::mpsc::channel();
             let mut completed = std::thread::scope(|scope| {
                 let handles = pending.into_iter().map(|(trial_index, params, variant,
@@ -851,7 +863,7 @@ impl SequentialScheduler {
                                 self.execute_validated_campaign_phase(&candidate_plan,
                                     &controllers, provider.as_ref(), &mut context, Phase::FitCv)?;
                             }
-                            context.collect_cross_fold_validation_scores_for_target(plan_oof_partition_mode(plan), request.metric, Some(&request.target_node))?;
+                            context.collect_cross_fold_validation_scores_for_target(plan_oof_partition_mode(plan), metric, Some(&request.target_node))?;
                             let scores = context.build_score_set(plan.id.clone(), None)
                                 .ok_or_else(|| DagMlError::RuntimeValidation(
                                     "host HPO lost native score evidence".into()))?;

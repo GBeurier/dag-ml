@@ -15,7 +15,7 @@ use dag_ml_core::{
     EnvelopeAttestedRuntimeDataProvider, ExternalDataPlanEnvelope, FittedArtifactMode, HandleKind,
     HandleRef, InMemoryArtifactStore, InMemoryDataProvider, LoadedPredictor,
     LoadedPredictorReplayInput, PortablePredictorPackage, RunId, RuntimeControllerRegistry,
-    Relations, SampleRelationSet, TrainingExecutionInput, TrainingInfluenceManifest, TrainingOutcome,
+    Relations, TrainingExecutionInput, TrainingInfluenceManifest, TrainingOutcome,
     TrainingReplayOutcome, TrainingReplayRequest, TrainingRequest,
 };
 use pyo3::prelude::*;
@@ -1021,7 +1021,7 @@ mod tests {
                 sibling.values = sibling
                     .values
                     .iter()
-                    .map(|row| row.iter().map(|value| value + 100.0).collect())
+                    .map(|row| row.iter().map(|value| value + 100.0).collect::<Vec<_>>())
                     .collect();
                 predictions.push(sibling);
             }

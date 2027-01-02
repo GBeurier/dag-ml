@@ -1848,7 +1848,7 @@ fn nested_stacking_resampled_refit_has_separate_exact_partitioned_oof() {
         ctx.prediction_store.append(block).unwrap();
         ctx.regression_target_records.push(record);
     }
-    ctx.collect_cross_fold_train_scores(RegressionMetricKind::Rmse)
+    ctx.collect_cross_fold_train_scores(&RegressionMetricKind::Rmse.into())
         .unwrap();
     assert!(!ctx.train_ensemble_blocks.is_empty());
     for average in &ctx.train_ensemble_blocks {
@@ -1919,11 +1919,13 @@ fn mixed_selection_uses_inner_scores_and_freezes_the_order_for_refit() {
     for report in &mut one_row {
         report.row_count = 1;
         report.metrics = BTreeMap::from([("rmse".to_string(), 1.0)]);
+        let reason = crate::metrics::reason::CONSTANT_TRUTH;
+        report.undefined_metrics = BTreeMap::from([("r2".to_string(), reason.to_string())]);
     }
     let error = rank_mixed_columns(&plan, &join, &one_row, &inner, &variant)
         .unwrap_err()
         .to_string();
-    assert!(error.contains("`inner`, which has 1 row"), "{error}");
+    assert!(error.contains("in the fold `inner`"), "{error}");
     assert_eq!(
         rank_mixed_columns(&unranked, &join, &one_row, &inner, &variant).unwrap(),
         order

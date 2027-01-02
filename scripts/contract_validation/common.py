@@ -478,8 +478,8 @@ def normalize_schema(schema: Any) -> Any:
 # The metrics that select a model, with their direction. `bias` has none.
 SELECTION_METRICS = {
     "regression_point": {
-        *((name, "minimize") for name in ("mse", "rmse", "mae", "mape", "median_ae", "max_error", "sep", "nrmse", "nmse", "nmae")),
-        *((name, "maximize") for name in ("r2", "explained_variance", "rpd", "pearson_r", "spearman_r", "consistency")),
+        *((name, "minimize") for name in ("mse", "rmse", "mae", "mape", "median_ae", "max_error", "sep", "nrmse", "nmse", "nmae", "rmse_scaled")),
+        *((name, "maximize") for name in ("r2", "explained_variance", "rpd", "rpd_rmse", "rpiq", "pearson_r", "spearman_r", "consistency")),
     },
     "class_label": {
         *(

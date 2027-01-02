@@ -3,7 +3,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::cv_refit::{RefitCriterion, RefitRanking};
-use crate::metrics::RegressionMetricKind;
+use crate::selection::{MetricObjective, SelectionMetric};
 use crate::Result;
 
 /// `true` refits the best pipeline, `false` none and `{"top_k": 3}` the best three. A list has
@@ -27,6 +27,9 @@ pub struct DslRankedRefit {
     /// Absent: the metric that selects.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metric: Option<String>,
+    /// Which values are the best. A metric of the host needs it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direction: Option<MetricObjective>,
 }
 
 impl DslRefit {
@@ -45,14 +48,13 @@ impl DslRefit {
         let read = |one: &DslRankedRefit| {
             let named = one.metric.as_ref().map(|_| {
                 // The name is given, so the default is not read.
-                let default = RegressionMetricKind::Rmse;
-                super::training_request::read_metric(
-                    "refit",
-                    "metric",
-                    one.metric.as_ref(),
-                    None,
-                    default,
-                )
+                let default = SelectionMetric {
+                    name: "rmse".into(),
+                    objective: MetricObjective::Minimize,
+                };
+                let name = one.metric.as_ref();
+                let (path, key) = ("refit", "direction");
+                super::training_request::read_metric(path, key, name, one.direction, &default)
             });
             Ok(RefitCriterion {
                 top_k: one.top_k,
@@ -103,6 +105,7 @@ fn read_ranked(fields: Map<String, Value>) -> std::result::Result<DslRankedRefit
         top_k: 1,
         ranking: None,
         metric: None,
+        direction: None,
     };
     for (key, value) in fields {
         match (key.as_str(), value) {
@@ -127,9 +130,14 @@ fn read_ranked(fields: Map<String, Value>) -> std::result::Result<DslRankedRefit
                     "`refit.metric` is the name of a metric, not {value}"
                 ))
             }
+            ("direction", value) => {
+                refit.direction = Some(serde_json::from_value(value.clone()).map_err(|_| {
+                    format!("`refit.direction` is `minimize` or `maximize`, not {value}")
+                })?);
+            }
             (key, _) => {
                 return Err(format!(
-                    "`refit` does not read `{key}`; it accepts `top_k`, `ranking` and `metric`"
+                    "`refit` does not read `{key}`; it accepts `top_k`, `ranking`, `metric` and `direction`"
                 ))
             }
         }
@@ -154,7 +162,17 @@ mod tests {
         let criteria = refit(several).criteria().unwrap();
         assert_eq!(criteria[0], RefitCriterion::best(2));
         assert_eq!(criteria[1].ranking, RefitRanking::FoldMean);
-        assert_eq!(criteria[1].metric, Some(RegressionMetricKind::Mae));
+        let mae = SelectionMetric {
+            name: "mae".into(),
+            objective: MetricObjective::Minimize,
+        };
+        assert_eq!(criteria[1].metric, Some(mae));
+        let own = json!({"metric": "worst_error", "direction": "minimize"});
+        let own = read(own).unwrap().criteria().unwrap();
+        assert_eq!(own[0].metric.as_ref().unwrap().name, "worst_error");
+        let error = read(json!({"metric": "worst_error"})).unwrap().criteria();
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("write `direction` too"), "{error}");
     }
 
     #[test]

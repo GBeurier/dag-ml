@@ -1,36 +1,3 @@
-pub(crate) fn parse_selection_metric(request: &TrainingRequest) -> Result<RegressionMetricKind> {
-    let metric = regression_metric_by_name(&request.options.selection.metric.name)?;
-    if request.options.selection.metric.objective != metric.objective() {
-        return Err(DagMlError::RuntimeValidation(format!(
-            "selection metric `{}` has objective {:?}, expected {:?}",
-            metric.name(),
-            request.options.selection.metric.objective,
-            metric.objective()
-        )));
-    }
-    Ok(metric)
-}
-
-fn regression_metric_by_name(name: &str) -> Result<RegressionMetricKind> {
-    RegressionMetricKind::from_name(name).ok_or_else(|| {
-        DagMlError::RuntimeValidation(format!(
-            "native training does not support selection metric `{name}`"
-        ))
-    })
-}
-
-fn validate_selection_prediction_kind(
-    metric: RegressionMetricKind,
-    prediction_kind: PredictionKind,
-) -> Result<()> {
-    RegressionMetricKind::resolve_for_prediction_kind(
-        metric.name(),
-        metric.objective(),
-        prediction_kind,
-    )
-    .map(|_| ())
-}
-
 fn effective_selection_metric_level(request: &TrainingRequest) -> Result<PredictionLevel> {
     let campaign_level = request.campaign.aggregation_policy.selection_metric_level;
     if request
@@ -217,6 +184,22 @@ fn training_metric_maps_match(
     if rescored.metric_profile != report.metric_profile {
         return false;
     }
+    // The blocks of an outcome hold no distribution, and the outcome has no scale and no metric
+    // of the host, to compute these scores from again.
+    let native = |name: &str| {
+        let (metric, _target) = name.split_once(':').unwrap_or((name, ""));
+        RegressionMetricKind::from_name(name).or_else(|| RegressionMetricKind::from_name(metric))
+    };
+    let rescorable = |name: &String| match native(name) {
+        None | Some(RegressionMetricKind::RmseScaled) => false,
+        Some(metric) => !(metric.needs_probabilities() && kinds.further.metrics.contains(&metric)),
+    };
+    let reported = report
+        .metrics
+        .iter()
+        .filter(|(name, _)| rescored.metrics.contains_key(*name) || rescorable(name))
+        .map(|(name, value)| (name.clone(), *value))
+        .collect::<BTreeMap<_, _>>();
     let kind = kinds.of(report);
     if report.target_domain.is_some()
         || !matches!(
@@ -224,7 +207,7 @@ fn training_metric_maps_match(
             Some(PredictionKind::RegressionPoint | PredictionKind::ClassLabel)
         )
     {
-        return metric_maps_match(&rescored.metrics, &report.metrics);
+        return metric_maps_match(&rescored.metrics, &reported);
     }
     let supplied = rescored
         .metrics
@@ -232,15 +215,7 @@ fn training_metric_maps_match(
         .filter(|(name, _)| report.metrics.contains_key(*name))
         .map(|(name, value)| (name.clone(), *value))
         .collect::<BTreeMap<_, _>>();
-    // The blocks of an outcome hold no distribution to compute these scores from again.
-    let rescorable = |name: &String| {
-        let mut further = kinds.further.iter();
-        supplied.contains_key(name)
-            || !further.any(|metric| metric.needs_probabilities() && metric.name() == name)
-    };
-    let reported = report.metrics.iter().filter(|(name, _)| rescorable(name));
-    let reported = reported.map(|(name, value)| (name.clone(), *value));
-    if !metric_maps_match(&supplied, &reported.collect()) {
+    if !metric_maps_match(&supplied, &reported) {
         return false;
     }
     let mut required = [rescored.clone()];
@@ -382,6 +357,15 @@ impl ComparedVariants {
         self.left_out.get(variant).copied().unwrap_or_default()
     }
 
+    /// The number of rows that compare the variants, among `validated` ones.
+    fn common_rows(&self, validated: usize, selected: &VariantId) -> usize {
+        validated
+            - match self.place(selected) {
+                (0, _) => self.uncompared.len(),
+                (_, missing) => missing,
+            }
+    }
+
     /// The rows that the choice of `selected` did not read.
     pub(super) fn uncompared(&self, selected: &VariantId) -> &BTreeSet<SampleId> {
         static EVERY_ROW: BTreeSet<SampleId> = BTreeSet::new();
@@ -401,7 +385,7 @@ fn select_training_variants<F>(
     models: &[crate::generation::OperatorVariantModel],
     run_id: &RunId,
     seed: u64,
-    metric: RegressionMetricKind,
+    metric: &crate::metrics::Criterion,
     producer: &NodeId,
     port: &str,
     level: PredictionLevel,
@@ -452,7 +436,7 @@ where
             left_out: place,
         });
         let clock = crate::runtime::CallClock::start();
-        let result = crate::runtime::rank_cv_plans(
+        let result = crate::runtime::score_cv_plans(
             &candidate,
             &[],
             run_id,
@@ -470,25 +454,22 @@ where
             Some(retained),
             &mut fit,
         );
-        let result = result.and_then(|result| {
-            result.ok_or_else(|| {
-                DagMlError::RuntimeValidation(
-                    "operator source candidate has no complete native OOF score".into(),
-                )
-            })
-        });
-        let Some(result) = comparison.record(result, clock, variant, &candidate, models)? else {
+        let Some(mut result) = comparison.record(result, clock, variant, &candidate, models)? else {
             continue;
         };
-        let candidate = crate::selection::CandidateScore {
-            candidate_id: variant.variant_id.to_string(),
-            metrics: BTreeMap::from([(metric.name().to_string(), result.decision.selected_score)]),
-            metadata: BTreeMap::new(),
-        };
+        reports.append(&mut result.reports);
+        predictions.append(&mut result.predictions);
+        measured.append(&mut result.measured);
+        if let Some(reason) = result.undefined.get(&variant.variant_id) {
+            comparison.leave_undefined(variant, metric.name(), reason);
+            continue;
+        }
+        let candidate = result.candidates.pop().ok_or_else(|| {
+            DagMlError::RuntimeValidation(
+                "operator source candidate has no complete native OOF score".into(),
+            )
+        })?;
         scored.push((place, missing, variant, candidate));
-        reports.extend(result.selection.validation_reports);
-        predictions.extend(result.selection.variant_validation_predictions);
-        measured.extend(result.selection.measured);
     }
     // When every compared candidate failed, the fullest of the other ones are ranked.
     let first = scored.iter().map(|(place, ..)| *place).min();
@@ -505,10 +486,7 @@ where
     let decision = crate::selection::rank_candidates(
         &SelectionPolicy {
             id: "selection:operator_source".into(),
-            metric: SelectionMetric {
-                name: metric.name().into(),
-                objective: metric.objective(),
-            },
+            metric: metric.selection()?,
             required_metric_level: None,
             require_finite: true,
             evaluation_scope: None,

@@ -267,6 +267,22 @@ fn task(case: &Case, metric: RegressionMetricKind) -> MetricEvaluationTask {
     .unwrap()
 }
 
+/// The score of each output of a valid task, and their mean.
+fn evaluate(task: &MetricEvaluationTask, metric: RegressionMetricKind) -> Result<(Vec<f64>, f64)> {
+    task.validate()?;
+    let rows = ScoredRows {
+        truth: &task.targets.concat(),
+        mask: None,
+        predicted: &task.predictions.concat(),
+        width: task.output_ids.len(),
+        class_labels: None,
+        probabilities: &[],
+        scales: None,
+    };
+    let outputs = (0..rows.width).map(|output| rows.score(metric, Some(output)).unwrap());
+    Ok((outputs.collect(), rows.score(metric, None).unwrap()))
+}
+
 fn metrics(case: &Case) -> Vec<RegressionMetricKind> {
     if case.kind == "classification" {
         vec![
@@ -284,9 +300,8 @@ fn metrics(case: &Case) -> Vec<RegressionMetricKind> {
 }
 
 #[test]
-fn metric_shared_fixture_coordinator_and_registry_decomposition() {
+fn metric_shared_fixture_coordinator_and_scorer_decomposition() {
     let fixture = fixture();
-    let registry = builtin_metric_registry().unwrap();
     for case in fixture.cases.iter().filter(|case| case.kind != "refusal") {
         let (predictions, targets) = blocks(case);
         let report =
@@ -294,6 +309,11 @@ fn metric_shared_fixture_coordinator_and_registry_decomposition() {
         assert_eq!(report.row_count, predictions.sample_ids.len());
         for metric in metrics(case) {
             let expected = case.expected[metric.name()].as_f64().unwrap();
+            if let Some(reason) = report.undefined_metrics.get(metric.name()) {
+                // The metric alone gives a conventional value; a report says why it has none.
+                assert!(metric == RegressionMetricKind::R2 && reason.contains("equal"));
+                continue;
+            }
             close(
                 &fixture,
                 report.metrics[metric.name()],
@@ -307,17 +327,15 @@ fn metric_shared_fixture_coordinator_and_registry_decomposition() {
                     MetricDecomposition::PerOutput
                 );
                 assert_eq!(task.metric.spec.reduction, MetricReduction::Mean);
-                let evaluated = registry.evaluate(&task).unwrap();
-                close(&fixture, evaluated.aggregate, expected, &case.name);
-                assert_eq!(evaluated.result.values.len(), case.n_outputs);
-                for (column, value) in evaluated.result.values.iter().enumerate() {
-                    let output = format!("output:{column}");
-                    assert_eq!(value.output_id.as_deref(), Some(output.as_str()));
+                let (outputs, mean) = evaluate(&task, metric).unwrap();
+                close(&fixture, mean, expected, &case.name);
+                assert_eq!(outputs.len(), case.n_outputs);
+                for (column, value) in outputs.into_iter().enumerate() {
                     let component = case
                         .expected
                         .get(&format!("{}_per_output", metric.name()))
                         .map_or(expected, |values| values[column].as_f64().unwrap());
-                    close(&fixture, value.value, component, &case.name);
+                    close(&fixture, value, component, &case.name);
                 }
             }
             if let Some(values) = case.expected.get(&format!("{}_per_output", metric.name())) {
@@ -348,7 +366,7 @@ fn metric_shared_fixture_coordinator_and_registry_decomposition() {
                 .map(|i| MetricUnitId::Sample(SampleId::new(format!("cell:{i}")).unwrap()))
                 .collect();
             pooled.task_fingerprint = pooled.compute_fingerprint().unwrap();
-            let flat = registry.evaluate(&pooled).unwrap().aggregate;
+            let (_, flat) = evaluate(&pooled, RegressionMetricKind::Rmse).unwrap();
             close(&fixture, flat, flattened.as_f64().unwrap(), &case.name);
             assert!((flat - report.metrics["rmse"]).abs() > 0.01);
         }
@@ -356,7 +374,7 @@ fn metric_shared_fixture_coordinator_and_registry_decomposition() {
             assert_eq!(case.applicability["dag_builtin_provider"], "rejects");
             let mut raw_task = task(case, RegressionMetricKind::Rmse);
             raw_task.missing_mask = Some(mask.chunks(case.n_outputs).map(<[_]>::to_vec).collect());
-            let error = registry.evaluate(&raw_task).unwrap_err();
+            let error = raw_task.validate().unwrap_err();
             assert!(error
                 .to_string()
                 .contains(case.provider_error_contains.as_ref().unwrap()));
@@ -441,7 +459,6 @@ fn metric_shared_fixture_class_identity_and_probability_column_order() {
 #[test]
 fn metric_shared_fixture_rejects_invalid_inputs() {
     let fixture = fixture();
-    let registry = builtin_metric_registry().unwrap();
     for case in fixture.cases.iter().filter(|case| case.kind == "refusal") {
         let base = fixture
             .cases
@@ -471,7 +488,7 @@ fn metric_shared_fixture_rejects_invalid_inputs() {
                     RegressionMetricKind::from_name(case.metric.as_ref().unwrap()).unwrap(),
                 );
                 task.sample_weights = Some(vec![1.0; task.unit_ids.len()]);
-                let error = registry.evaluate(&task).unwrap_err();
+                let error = task.validate().unwrap_err();
                 assert!(
                     error.to_string().contains(expected_error),
                     "{}: {error}",
@@ -494,7 +511,7 @@ fn metric_shared_fixture_rejects_invalid_inputs() {
                     } else {
                         task.predictions[0][0] = value;
                     }
-                    let error = registry.evaluate(&task).unwrap_err();
+                    let error = task.validate().unwrap_err();
                     assert!(
                         error.to_string().contains(expected_error),
                         "{}: {error}",

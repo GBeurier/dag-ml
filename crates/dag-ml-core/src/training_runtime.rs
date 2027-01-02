@@ -32,7 +32,7 @@ use crate::graph::{NodeKind, PortKind};
 use crate::hpo::HpoStudyConfig;
 use crate::ids::{BundleId, FoldId, LineageId, NodeId, RunId, SampleId, VariantId};
 use crate::metrics::{
-    OofAverageBlock, RegressionMetricKind, RegressionMetricReport, ScoreSet,
+    Criterion, OofAverageBlock, RegressionMetricKind, RegressionMetricReport, ScoreSet,
     SCORE_SET_SCHEMA_VERSION,
 };
 use crate::oof::{PredictionBlock, PredictionPartition};
@@ -52,8 +52,8 @@ use crate::runtime::{
 };
 use crate::runtime::{RuntimeHpoExecutionContext, RuntimeHpoProvenance, RuntimeHpoSelectionTarget};
 use crate::selection::{
-    select_candidate, EvaluationScope, RefitStrategy, SelectionDecision, SelectionMetric,
-    SelectionPolicy,
+    select_candidate, EvaluationScope, MetricObjective, RefitStrategy, SelectionDecision,
+    SelectionMetric, SelectionPolicy,
 };
 use crate::state_bytes::{signed_form, FittedStates, StatesBeside};
 use crate::training::{
@@ -125,6 +125,73 @@ pub struct VariantOofAverages {
     pub oof_averages: Vec<OofAverageBlock>,
 }
 
+/// How a run chose its models: what it compared, on which rows, and what it refits. Every outcome
+/// of one run has the same record. The variant of an outcome is its `selected_variant_id`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectionRecord {
+    /// The score that ranks the variants, as in `cv.rmse`.
+    pub score: String,
+    pub objective: MetricObjective,
+    /// The divisor of each target, when a score of the run is `rmse_scaled`.
+    pub scales: Option<Vec<f64>>,
+    /// The rows that every ranked variant predicts. They give the values of `ranked`.
+    pub common_rows: usize,
+    /// The best variant first. Equal values keep the order of the decision.
+    pub ranked: Vec<RankedVariant>,
+    pub excluded: Vec<ExcludedVariant>,
+    /// The variants to refit, in the order of their choice. Empty without a refit.
+    pub refits: Vec<SelectedRefit>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RankedVariant {
+    pub variant_id: VariantId,
+    pub value: f64,
+}
+
+/// A variant without a rank: it failed, its score is undefined or it predicts too few rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExcludedVariant {
+    pub variant_id: VariantId,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectedRefit {
+    pub variant_id: VariantId,
+    /// The first criterion that chose it: `cv.rmse`, `cv_mean.rmse` for the mean of the folds,
+    /// or `each model` for the best variant of a model that the recipe writes.
+    pub selected_by: String,
+}
+
+impl SelectionRecord {
+    /// `common_rows` counts the rows that the choice of a variant read.
+    fn of(
+        outcome: &VariantSelectionOutcome,
+        scales: Option<&[f64]>,
+        common_rows: impl Fn(&VariantId) -> usize,
+    ) -> Self {
+        let (selection, decision) = (&outcome.selection, &outcome.decision);
+        let ranked = decision.ranked_candidates.iter().map(|one| RankedVariant {
+            variant_id: VariantId::new(one.candidate_id.clone()).expect("the id of a variant"),
+            value: one.score,
+        });
+        let excluded = selection.failed.variants.iter().map(|one| ExcludedVariant {
+            variant_id: one.variant_id.clone(),
+            reason: one.error.clone(),
+        });
+        Self {
+            score: format!("cv.{}", decision.metric_name),
+            objective: decision.objective,
+            scales: scales.map(<[f64]>::to_vec),
+            common_rows: common_rows(&selection.selected_variant_id),
+            ranked: ranked.collect(),
+            excluded: excluded.collect(),
+            refits: Vec::new(),
+        }
+    }
+}
+
 /// Portable result of COMPILE/PLAN/FIT_CV/SELECT and optional REFIT.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -194,6 +261,9 @@ pub struct TrainingOutcome {
     /// outcome has none.
     #[serde(skip)]
     pub fold_predictions: FoldPredictions,
+    /// How the run chose its models. In memory only: a stored outcome has none.
+    #[serde(skip)]
+    pub selection: Option<SelectionRecord>,
     /// Present for a `holdout_train` REFIT scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holdout: Option<HoldoutEvaluation>,

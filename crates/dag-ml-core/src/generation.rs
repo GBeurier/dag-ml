@@ -495,7 +495,7 @@ impl VariantPlan {
         Ok(self.param_overrides_by_node()?.into_keys().collect())
     }
 
-    fn param_overrides_by_node(
+    pub(crate) fn param_overrides_by_node(
         &self,
     ) -> Result<BTreeMap<NodeId, BTreeMap<String, serde_json::Value>>> {
         crate::generation::generation_param_overrides(
