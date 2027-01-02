@@ -5,7 +5,6 @@
 //! The host owns its optimizer and checkpoint format.
 
 use super::*;
-use crate::realization_evidence as realization;
 
 fn is_false(value: &bool) -> bool {
     !*value
@@ -446,14 +445,8 @@ pub trait HostHpoProposalSource {
     fn candidate_planned(&mut self, _trial_index: u32, _plan: &ExecutionPlan) -> Result<()> {
         Ok(())
     }
-    /// Observe the coordinator stage of a failing edge. The result is the error
-    /// of the trial.
-    fn stage_failure(
-        &mut self,
-        _trial_index: u32,
-        _stage: realization::FailureStage,
-        error: DagMlError,
-    ) -> DagMlError {
+    /// Observe a trial whose evaluation failed. The result is its error.
+    fn evaluation_failed(&mut self, _trial_index: u32, error: DagMlError) -> DagMlError {
         error
     }
 }
@@ -806,11 +799,6 @@ include!("host_hpo/worker.rs");
 include!("host_hpo/scheduler.rs");
 include!("host_hpo/checkpoint.rs");
 include!("host_hpo/scoring.rs");
-include!("host_hpo/capture_contract.rs");
-include!("host_hpo/capture_events.rs");
-include!("host_hpo/capture_admission.rs");
-include!("host_hpo/capture_session.rs");
-include!("host_hpo/capture_execution.rs");
 
 #[cfg(test)]
 mod tests {

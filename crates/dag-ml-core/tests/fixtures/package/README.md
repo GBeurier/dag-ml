@@ -23,7 +23,6 @@ fixtures.
 
 Additional package-local byte-for-byte mirrors (the workspace paths remain canonical):
 
-- `realization_evidence.schema.json` ← `docs/contracts/realization_evidence.v1.schema.json`
 - `score_set.json` ← `examples/fixtures/score_set.json`
 - `training/portable_predictor_package.json` ← `examples/fixtures/training/portable_predictor_package.v1.json`
 - `training/training_outcome_refit.json` ← `examples/fixtures/training/training_outcome_refit.v1.json`

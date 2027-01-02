@@ -45,15 +45,15 @@ def _sha256(path: Path) -> str:
 
 
 def test_base_pack_remains_byte_current() -> None:
-    # Current W1 bytes and its 68 artifacts are pinned independently of D4.
+    # Current W1 bytes and its 63 artifacts are pinned independently of D4.
     pack = load_json(BASE_PACK)
     assert _sha256(BASE_PACK) == (
-        "a79252e95d165d4d824631cf16c30286b2f78743d0a3088bbc3ec47dda2acedf"
+        "3bcd72bfdc13f46a1bd22c3b678e36f68d6f5072e1ccf632fa18a573d8216151"
     )
     assert pack["pack_checksum"] == (
-        "ea10754b5d4bb3460148becb524802ca3ae5878b558386265c730cb47cebf826"
+        "f8bc3779e859d03ddec6af5f89f1d01b8b3c6aa3a87ad4b4f8c92f42060914a8"
     )
-    assert len(pack["artifacts"]) == 68
+    assert len(pack["artifacts"]) == 63
     assert all(
         _sha256(ROOT / artifact["path"]) == artifact["sha256"]
         for artifact in pack["artifacts"]

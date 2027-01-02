@@ -180,13 +180,6 @@ pub fn prepare_host_hpo_worker_window(
                 .and_then(|candidate_plan| {
                     proposals.candidate_planned(trial_index, &candidate_plan)?;
                     Ok(candidate_plan)
-                })
-                .map_err(|error| {
-                    proposals.stage_failure(
-                        trial_index,
-                        realization::FailureStage::CandidatePlanning,
-                        error,
-                    )
                 })?;
         tasks.push(HostHpoWorkerTask {
             trial_index,

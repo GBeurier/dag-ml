@@ -8,7 +8,6 @@ use crate::dsl::{
     searched_name, DslTrainingRecipe, DslTuningOptions, PipelineDslSpec,
     DSL_TRAINING_RECIPE_METADATA_KEY,
 };
-use crate::realization_evidence::FailureStage;
 use crate::{ControllerRegistry, TrainingOutcome, TrainingRequest};
 
 /// The key of the options that the recipe writes, in the description that a checkpoint signs.
@@ -548,10 +547,7 @@ impl HostHpoProposalSource for Trials<'_> {
         Ok(())
     }
 
-    fn stage_failure(&mut self, index: u32, stage: FailureStage, error: DagMlError) -> DagMlError {
-        if stage != FailureStage::Evaluation {
-            return error;
-        }
+    fn evaluation_failed(&mut self, index: u32, error: DagMlError) -> DagMlError {
         let choices = describe(&self.records.last().expect("a planned trial").choices);
         if let DagMlError::OperatorFailure { summary, .. } = &error {
             self.failures.push(format!("{choices} ({summary})"));

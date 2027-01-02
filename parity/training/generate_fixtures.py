@@ -88,10 +88,6 @@ BASE_PACK_ARTIFACTS = {
     "parity/training/generate_fixtures.py": "generator",
     "parity/training/oracle.py": "test_oracle",
     "parity/training/tests/test_training_contracts.py": "test",
-    "docs/contracts/host_hpo_search_request.v2.schema.json": "host_hpo_search_schema",
-    "docs/contracts/host_hpo_checkpoint.v2.schema.json": "host_hpo_checkpoint_schema",
-    "docs/contracts/host_hpo_proposal_evidence.v1.schema.json": "schema",
-    "examples/fixtures/training/host_hpo_capture.v1.json": "fixture",
 }
 
 PACK_ARTIFACTS = with_transitive_schema_dependencies(ROOT, BASE_PACK_ARTIFACTS)

@@ -70,7 +70,7 @@
     },
     {
       "path": "docs/contracts/coordinator_data_plan_envelope.v2.schema.json",
-      "sha256": "7054a485f5d347a32cb20c69d7f09fe4c23f5e1aacd8d1bfa0ef23cddb1e0dfe",
+      "sha256": "b300a9fc9deb9614bf7d2bf417fed8ff13737d8d96b743d0934d3f3eeab908a9",
       "kind": "schema_dependency"
     },
     {
@@ -513,5 +513,5 @@
       ]
     }
   ],
-  "pack_checksum": "2f1a86e728b0bc2d07c40567dfa8900787e77b42f904fc644ae5726b6d64efc7"
+  "pack_checksum": "fe9e20b8f4f6aa83c63641994e1705ef06cfcb73e89c6035cc7069cf0759f178"
 }

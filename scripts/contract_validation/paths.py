@@ -10,12 +10,6 @@ SCHEMA_REL = Path("docs/contracts/coordinator_data_plan_envelope.schema.json")
 PREDICT_COHORT_ENVELOPE_V2_SCHEMA_REL = Path(
     "docs/contracts/coordinator_data_plan_envelope.v2.schema.json"
 )
-HOST_HPO_CAPTURE_FIXTURE_REL = Path("examples/fixtures/training/host_hpo_capture.v1.json")
-HOST_HPO_CAPTURE_SCHEMA_BASE = "https://github.com/GBeurier/dag-ml/schemas/"
-HOST_HPO_FAILED_ATTEMPT_REF = (
-    "https://dag-ml.org/contracts/realization_evidence.v1.schema.json#/$defs/FailedAttempt"
-)
-HOST_HPO_TERMINAL_STATUSES = {"completed", "failed", "pruned", "cancelled"}
 FEATURE_FUSION_SCHEMA_REL = Path("docs/contracts/feature_fusion_selector.schema.json")
 DATA_VIEW_REQUEST_V3_SCHEMA_REL = Path("docs/contracts/data_view_request.v3.schema.json")
 DATA_VIEW_REQUEST_V3_FIXTURE_REL = Path("examples/fixtures/data/data_view_request_v3.json")

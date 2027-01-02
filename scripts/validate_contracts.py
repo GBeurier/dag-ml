@@ -72,7 +72,6 @@ from scripts.contract_validation.evidence import (  # noqa: E402
     validate_parity_oracle_manifest,
     validate_research_provenance_profile,
 )
-from scripts.contract_validation.host_hpo import validate_host_hpo_capture_contract  # noqa: E402
 from scripts.contract_validation.identity import (  # noqa: E402
     canonical_fold_set_fingerprint,
     validate_envelope,
@@ -113,7 +112,6 @@ from scripts.contract_validation.paths import (  # noqa: E402
     SPLIT_CONTROLLER_RESULT_SCHEMA_ID,
     SPLIT_CONTROLLER_TASK_SCHEMA_ID,
     GRAPH_SPEC_SCHEMA_REL,
-    HOST_HPO_CAPTURE_FIXTURE_REL,
     LOCAL_BRANCH_VIEW_SCHEMA_ID,
     LOCAL_CAMPAIGN_SPEC_FIXTURE_REL,
     LOCAL_CONTROLLER_MANIFEST_FIXTURE_REL,
@@ -507,11 +505,6 @@ def main(argv: list[str] | None = None) -> int:
         ]
         local_header = load_text(ROOT / LOCAL_C_HEADER_REL)
         local_schema_registry, local_schemas_by_id = build_local_schema_registry()
-        validate_host_hpo_capture_contract(
-            local_schema_registry,
-            local_schemas_by_id,
-            load_json(ROOT / HOST_HPO_CAPTURE_FIXTURE_REL),
-        )
         validate_dsl_training_recipe_contract(
             local_schema_registry,
             local_schemas_by_id,

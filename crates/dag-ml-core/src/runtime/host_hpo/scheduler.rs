@@ -246,23 +246,10 @@ impl SequentialScheduler {
             .and_then(|candidate_plan| {
                 proposals.candidate_planned(trial_index, &candidate_plan)?;
                 Ok(candidate_plan)
-            })
-            .map_err(|error| {
-                proposals.stage_failure(
-                    trial_index,
-                    realization::FailureStage::CandidatePlanning,
-                    error,
-                )
             })?;
             let variant = &candidate_plan.variants[0];
             let mut context = RunContext::new(
-                RunId::new(format!("run:host_hpo:{trial_index}")).map_err(|error| {
-                    proposals.stage_failure(
-                        trial_index,
-                        realization::FailureStage::RunContextCreation,
-                        error,
-                    )
-                })?,
+                RunId::new(format!("run:host_hpo:{trial_index}"))?,
                 variant.seed.or(plan.campaign.root_seed),
             );
             context.variant_id = Some(variant.variant_id.clone());
@@ -270,28 +257,14 @@ impl SequentialScheduler {
             context.resource_limits = crate::python_torch_profile::torch_resources(&candidate_plan);
             let candidate_provider = provider_factory
                 .map(|factory| factory.create(trial_index))
-                .transpose()
-                .map_err(|error| {
-                    proposals.stage_failure(
-                        trial_index,
-                        realization::FailureStage::ProviderCreation,
-                        error,
-                    )
-                })?;
+                .transpose()?;
             let provider = candidate_provider
                 .as_deref()
                 .map(|provider| provider as &dyn RuntimeDataProvider)
                 .unwrap_or(provider);
             let candidate_controllers = controller_factory
                 .map(|factory| factory.create(trial_index))
-                .transpose()
-                .map_err(|error| {
-                    proposals.stage_failure(
-                        trial_index,
-                        realization::FailureStage::ControllerCreation,
-                        error,
-                    )
-                })?;
+                .transpose()?;
             let controllers = candidate_controllers.as_ref().unwrap_or(controllers);
             context.shared_trial_nodes = shared;
             // Transfer the cache while both trials hold their controllers' resources.
@@ -416,11 +389,7 @@ impl SequentialScheduler {
                 // The trial has no result: a resumed search evaluates it again.
                 Err(error) if Observer::stopped(&error) => return Err(error),
                 Err(error) => {
-                    let error = proposals.stage_failure(
-                        trial_index,
-                        realization::FailureStage::Evaluation,
-                        error,
-                    );
+                    let error = proposals.evaluation_failed(trial_index, error);
                     let continues = matches!(error, DagMlError::OperatorFailure { .. });
                     status = if !continues {
                         HostHpoSearchStatus::Failed
@@ -809,23 +778,10 @@ impl SequentialScheduler {
                 .and_then(|candidate_plan| {
                     proposals.candidate_planned(next, &candidate_plan)?;
                     Ok(candidate_plan)
-                })
-                .map_err(|error| {
-                    proposals.stage_failure(
-                        next,
-                        realization::FailureStage::CandidatePlanning,
-                        error,
-                    )
                 })?;
                 let variant = candidate_plan.variants[0].clone();
                 let mut context = RunContext::new(
-                    RunId::new(format!("run:host_hpo:{next}")).map_err(|error| {
-                        proposals.stage_failure(
-                            next,
-                            realization::FailureStage::RunContextCreation,
-                            error,
-                        )
-                    })?,
+                    RunId::new(format!("run:host_hpo:{next}"))?,
                     variant.seed.or(plan.campaign.root_seed),
                 );
                 context.resource_limits = parallel_resources.clone();
@@ -837,20 +793,8 @@ impl SequentialScheduler {
                     variant,
                     candidate_plan,
                     context,
-                    provider_factory.create(next).map_err(|error| {
-                        proposals.stage_failure(
-                            next,
-                            realization::FailureStage::ProviderCreation,
-                            error,
-                        )
-                    })?,
-                    controller_factory.create(next).map_err(|error| {
-                        proposals.stage_failure(
-                            next,
-                            realization::FailureStage::ControllerCreation,
-                            error,
-                        )
-                    })?,
+                    provider_factory.create(next)?,
+                    controller_factory.create(next)?,
                 ));
                 next += 1;
             }
@@ -1020,11 +964,7 @@ impl SequentialScheduler {
                     }
                 });
                 let evaluated = evaluated.map_err(|error| {
-                    proposals.stage_failure(
-                        trial_index,
-                        realization::FailureStage::Evaluation,
-                        error,
-                    )
+                    proposals.evaluation_failed(trial_index, error)
                 });
                 let continues = matches!(
                     evaluated,

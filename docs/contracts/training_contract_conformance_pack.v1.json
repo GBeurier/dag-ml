@@ -46,7 +46,7 @@
     },
     {
       "path": "docs/contracts/coordinator_data_plan_envelope.v2.schema.json",
-      "sha256": "7054a485f5d347a32cb20c69d7f09fe4c23f5e1aacd8d1bfa0ef23cddb1e0dfe",
+      "sha256": "b300a9fc9deb9614bf7d2bf417fed8ff13737d8d96b743d0934d3f3eeab908a9",
       "kind": "schema_dependency"
     },
     {
@@ -75,23 +75,8 @@
       "kind": "host_hpo_checkpoint_schema"
     },
     {
-      "path": "docs/contracts/host_hpo_checkpoint.v2.schema.json",
-      "sha256": "a6437cdf566660dd5b93613966bd5cb7d427293ddb315111936590514ffcb322",
-      "kind": "host_hpo_checkpoint_schema"
-    },
-    {
-      "path": "docs/contracts/host_hpo_proposal_evidence.v1.schema.json",
-      "sha256": "95a5af2a24f5a78aacfb71be71f9692a9d22f2d901ada2e91d3e3110be5c459a",
-      "kind": "schema"
-    },
-    {
       "path": "docs/contracts/host_hpo_search_request.schema.json",
       "sha256": "1acae9467b797fafe1521d1b61c5f959a7aec8bffde898a6a6e5e44e271e676a",
-      "kind": "host_hpo_search_schema"
-    },
-    {
-      "path": "docs/contracts/host_hpo_search_request.v2.schema.json",
-      "sha256": "89d034f6f593aa1a24e5c93e1bdde9f0873fb82418073dcad14da8a8f9240ec9",
       "kind": "host_hpo_search_schema"
     },
     {
@@ -190,11 +175,6 @@
       "kind": "schema_dependency"
     },
     {
-      "path": "docs/contracts/realization_evidence.v1.schema.json",
-      "sha256": "ef1a16d1d7b58c13ad7b11eec61caa598587e57e29d0736f108c5704f47ff2a3",
-      "kind": "schema_dependency"
-    },
-    {
       "path": "docs/contracts/score_set.v2.schema.json",
       "sha256": "250a227f3eea6c11e190fe146a4dd7824c51e2f3efe27c5e6a46249533c09137",
       "kind": "schema_dependency"
@@ -257,11 +237,6 @@
     {
       "path": "examples/fixtures/training/cache_namespace_fit_cv.v1.json",
       "sha256": "948990d7b246fb3aa9d9d61ff44850b7481fcd6580a4c30fc41caad9c1fad23e",
-      "kind": "fixture"
-    },
-    {
-      "path": "examples/fixtures/training/host_hpo_capture.v1.json",
-      "sha256": "d26a83e2cce5d8a5434e1f8e767601f4650a52671db8851d7bef9f789910ded1",
       "kind": "fixture"
     },
     {
@@ -331,7 +306,7 @@
     },
     {
       "path": "parity/training/generate_fixtures.py",
-      "sha256": "edea177a2555f5430112af441257c6dc24fed8a038b825d1d461d735aba239bd",
+      "sha256": "e21849c1a9ac94ec48316576b0ad8862d40b84a58af7083afa954c60c7101b7b",
       "kind": "generator"
     },
     {
@@ -341,7 +316,7 @@
     },
     {
       "path": "parity/training/tests/test_training_contracts.py",
-      "sha256": "a8750b8a3fac13b8648000cf7e16b8a42d30e211a0ed390325a4597e9ef729bc",
+      "sha256": "9847354866a98316ad331214624629679a5fadc29f44edb1f665b47e51c0ad7a",
       "kind": "test"
     }
   ],
@@ -414,5 +389,5 @@
     "d2_no_refit_without_refit_support",
     "d2_no_refit_missing_portable_oof_payload"
   ],
-  "pack_checksum": "ea10754b5d4bb3460148becb524802ca3ae5878b558386265c730cb47cebf826"
+  "pack_checksum": "f8bc3779e859d03ddec6af5f89f1d01b8b3c6aa3a87ad4b4f8c92f42060914a8"
 }

@@ -15,6 +15,11 @@
 - A recipe without a model compiles without targets: its last transformation is the output.
 - A model can follow the mean of the branches, and learns from this mean.
 
+### Removed
+
+- The evidence of realizations and the capture of host searches: their types, schemas, fixtures and checks. No released
+  package wrote or read them. The checkpoint of a search keeps its version 1.
+
 ## [0.13.1] - 2026-12-31
 
 ### ONNX regression
