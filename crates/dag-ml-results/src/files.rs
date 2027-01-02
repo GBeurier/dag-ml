@@ -165,6 +165,9 @@ impl Part {
     }
 }
 
+/// Where a run names its samples that look like the number of a row, `s12`, although the user gave
+/// this name. In [`RunHeader::extra`]; it goes with the names.
+pub const GIVEN_NUMBERS: &str = "given_numbers";
 /// Where a run whose files leave parts out names them, in [`RunHeader::extra`].
 const LEFT_OUT: &str = "left_out";
 /// The number of predictions that the files do not hold.
@@ -485,7 +488,8 @@ impl<'a> Writing<'a> {
             let run = run.to_mut();
             run.warnings.clear();
             run.notices.clear();
-            run.extra.clear();
+            let named = self.parts.column("name");
+            run.extra.retain(|name, _| named && name == GIVEN_NUMBERS);
             for failure in failures.to_mut() {
                 failure.message = HIDDEN_TEXT.into();
             }
@@ -2166,7 +2170,7 @@ mod tests {
                 versions: [("nirs4all".to_string(), "1.11.0".to_string())].into(),
                 warnings: vec!["SCAN-3 is an outlier".into()],
                 notices: vec!["PLOT-A has 2 scans".into()],
-                extra: record(json!({"cut_points": [12.34567]})),
+                extra: record(json!({"cut_points": [12.34567], "given_numbers": ["SCAN-1"]})),
                 ..RunHeader::default()
             },
             samples,
@@ -2514,6 +2518,9 @@ mod tests {
         // The values that a fit makes itself are measured values too.
         assert!(!file(&files, PREDICTIONS).has("measured.protein"));
         let opened = open(files).unwrap();
+        // Who gave the names goes with them, and the values of the other records stay out.
+        assert_eq!(opened.run.extra[GIVEN_NUMBERS], json!(["SCAN-1"]));
+        assert!(!opened.run.extra.contains_key("cut_points"));
         assert_eq!(opened.evaluations[5].measured, None);
         let source = opened.source.as_ref().unwrap();
         let there = opened.evaluations.iter().map(|one| match one.predicted {
