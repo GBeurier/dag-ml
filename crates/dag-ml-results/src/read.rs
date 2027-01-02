@@ -110,9 +110,9 @@ impl fmt::Display for Missing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotKept => f.write_str(
-                "the run did not keep these predictions: `keep_predictions=\"default\"` keeps \
-                 those of every model except the training rows of the folds, and \
-                 `keep_predictions=\"all\"` keeps these too",
+                "the run did not keep these predictions: with `default`, the option \
+                 `keep_predictions` keeps those of every model except the training rows of the \
+                 folds, and with `all` these too",
             ),
             Self::NoRefit(why) => write!(
                 f,

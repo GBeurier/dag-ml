@@ -161,6 +161,8 @@ pub enum DagMlError {
         message: String,
         /// Type and first line of the error of the operator, with the fold.
         summary: String,
+        /// The fold of the cross-validation where it failed.
+        fold: Option<Box<crate::FoldId>>,
         /// The operator ended its trial of a search: the trial is pruned, not failed.
         pruned: bool,
     },
@@ -210,6 +212,7 @@ impl DagMlError {
         Self::OperatorFailure {
             message: message.into(),
             summary: error.lines().next().unwrap_or(error).to_string(),
+            fold: None,
             pruned: false,
         }
     }

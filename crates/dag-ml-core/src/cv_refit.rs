@@ -360,7 +360,7 @@ impl RetainedCv {
         self.fits.retain(|(id, _)| taken.contains(id.as_str()));
     }
 
-    /// The execution of a retained variant. Each is taken once.
+    /// The execution of a retained variant, with its own calls. Each is taken once.
     pub(crate) fn take(
         &mut self,
         selected: &VariantId,
@@ -374,7 +374,14 @@ impl RetainedCv {
                 )
             })?;
         let (_, fit) = self.fits.remove(index);
+        self.node_timings
+            .retain(|call| call.variant_id.as_ref() != Some(selected));
         Ok((fit.context, fit.results))
+    }
+
+    /// The calls of the candidates that nobody took.
+    pub(crate) fn other_calls(&mut self) -> Vec<crate::NodeTiming> {
+        std::mem::take(&mut self.node_timings)
     }
 
     /// The calls of a candidate, ranked or not.

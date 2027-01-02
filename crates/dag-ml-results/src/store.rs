@@ -257,6 +257,9 @@ pub struct Model {
     /// The steps before the model, in one line.
     pub preprocessings: String,
     pub params: BTreeMap<String, Value>,
+    /// What its operator declares for the parameters that the recipe does not write.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub default_params: BTreeMap<String, Value>,
     /// The parameters that the recipe gives to the refit alone.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub refit_params: BTreeMap<String, Value>,

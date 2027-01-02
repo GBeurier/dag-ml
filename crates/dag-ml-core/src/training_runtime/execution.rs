@@ -574,7 +574,8 @@ fn execute_ranks(
     let first = first.map(|rank| ranked_request(input.request, rank)).transpose()?;
     let request = first.as_ref().unwrap_or(input.request);
     let input = TrainingExecutionInput { request, warnings, ..input };
-    let (first, _) = complete_rank(input, shared, &mut retained, &mut fold_searches)?;
+    let (mut first, _) = complete_rank(input, shared, &mut retained, &mut fold_searches)?;
+    first.node_timings.0.append(&mut retained.other_calls());
     Ok((first, others))
 }
 

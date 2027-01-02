@@ -405,6 +405,9 @@
           "description": "Why the variant failed, or why it has no rank.",
           "type": "string"
         },
+        "failed_fold": {
+          "$ref": "#/$defs/identifier"
+        },
         "status": {
           "enum": [
             "scored",

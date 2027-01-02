@@ -559,6 +559,8 @@ impl<'a> Writing<'a> {
         sheet.words("role", &MODEL_ROLES, models.iter().map(|m| m.role));
         let params = |m: &Model| json_unless(m.params.is_empty(), &m.params);
         sheet.text("params", models.iter().map(params));
+        let params = |m: &Model| json_unless(m.default_params.is_empty(), &m.default_params);
+        sheet.text("default_params", models.iter().map(params));
         let params = |m: &Model| json_unless(m.refit_params.is_empty(), &m.refit_params);
         sheet.text("refit_params", models.iter().map(params));
         let choices = |m: &Model| json_unless(m.choices.is_empty(), &m.choices);
@@ -1563,6 +1565,7 @@ fn read_models(lines: &Lines, targets: &[Target]) -> Result<Vec<Model>> {
     let mut groups = lines.texts("group")?.into_iter();
     let roles = lines.words("role", &MODEL_ROLES)?;
     let mut params = lines.json::<Params>("params")?.into_iter();
+    let mut default_params = lines.json::<Params>("default_params")?.into_iter();
     let mut refit_params = lines.json::<Params>("refit_params")?.into_iter();
     let mut choices = lines.json::<Params>("choices")?.into_iter();
     let mut steps = lines.json("steps")?.into_iter();
@@ -1598,6 +1601,7 @@ fn read_models(lines: &Lines, targets: &[Target]) -> Result<Vec<Model>> {
             steps: steps.next().unwrap_or_default(),
             preprocessings: preprocessings.next().unwrap_or_default(),
             params: params.next().unwrap_or_default(),
+            default_params: default_params.next().unwrap_or_default(),
             refit_params: refit_params.next().unwrap_or_default(),
             choices: choices.next().unwrap_or_default(),
             role: roles[line],
@@ -2095,6 +2099,7 @@ mod tests {
         }];
         models[0].preprocessings = "SNV".into();
         models[0].params = record(json!({"n_components": 5, "tol": 1e-6}));
+        models[0].default_params = record(json!({"scale": true}));
         models[0].refit_params = record(json!({"max_iter": 10}));
         models[0].choices = record(json!({"0.snv": true}));
         models[1].role = ModelRole::Input;

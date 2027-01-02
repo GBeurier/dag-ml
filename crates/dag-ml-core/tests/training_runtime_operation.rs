@@ -2222,6 +2222,9 @@ fn native_training_records_a_failed_variant_and_ranks_the_others() {
             ]
         );
         assert!(records.iter().all(|record| record.elapsed_ns > Some(0)));
+        let folds = records.iter().map(|record| record.failed_fold.as_ref());
+        let folds = folds.map(|fold| fold.map(FoldId::as_str));
+        assert_eq!(folds.collect::<Vec<_>>(), [Some("fold:1"), None, None]);
         // The warning and the record say the same.
         let choices = records[0].choices.iter().map(ToString::to_string);
         let choices = choices.collect::<Vec<_>>().join(", ");
@@ -6816,7 +6819,15 @@ fn holdout_refit_scope_selects_on_the_holdout_and_refits_on_its_training_rows_on
     assert_eq!(state.count(Phase::Refit, "model:base"), 1);
 
     // Timings are present, ordered per call, and outside the fingerprint.
-    // The selected run's calls: its FIT_CV fold and its REFIT.
+    // The FIT_CV fold of each variant, and the REFIT of the selected one.
+    let validated = |timing: &&dag_ml_core::NodeTiming| timing.phase == Phase::FitCv;
+    let validated = outcome.node_timings.0.iter().filter(validated);
+    let validated = validated.map(|timing| timing.variant_id.as_ref().unwrap());
+    let all = outcome.variant_records.iter();
+    assert_eq!(
+        validated.collect::<BTreeSet<_>>(),
+        all.map(|record| &record.variant_id).collect()
+    );
     assert_eq!(
         outcome
             .node_timings

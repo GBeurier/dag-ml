@@ -1236,6 +1236,9 @@ pub struct VariantRecord {
     /// Why the variant failed, or why it is not ranked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The fold where an operator of the variant failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_fold: Option<FoldId>,
     /// Mean of the fold scores of a trial. The scores of the variants of a sweep
     /// are in the score set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1884,12 +1887,14 @@ impl Comparison {
         }
         let choices = readable_choices(variant, plan, models);
         let text = describe_variant(variant, plan, models);
+        let mut failed_fold = None;
         let result = match result {
             Ok(result) => Some(result),
             Err(error) => {
-                let DagMlError::OperatorFailure { summary, .. } = &error else {
+                let DagMlError::OperatorFailure { summary, fold, .. } = &error else {
                     return Err(error);
                 };
+                failed_fold = fold.as_deref().cloned();
                 let description = format!("{text} ({summary})");
                 self.descriptions.push(description);
                 self.variants.push(FailedVariant {
@@ -1913,6 +1918,7 @@ impl Comparison {
             params: BTreeMap::new(),
             node_params: variant.param_overrides_by_node()?,
             error: failure.map(|failure| failure.error.clone()),
+            failed_fold,
             score: None,
             elapsed_ns,
         });

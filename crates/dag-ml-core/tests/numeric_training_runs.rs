@@ -1173,6 +1173,8 @@ fn a_variant_that_fails_in_a_fold_is_left_out_as_a_whole() {
         assert!(record["elapsed_ns"].as_u64() > Some(0));
         let failed = record["variant_id"] == trap["variant_id"];
         assert_eq!(record["status"], if failed { "failed" } else { "scored" });
+        let fold = if failed { json!("fold2") } else { Value::Null };
+        assert_eq!(record["failed_fold"], fold);
         let choice = variant["choices"].as_object().unwrap().values().next();
         let params = &choice.unwrap()["param_overrides"][0]["params"];
         assert_eq!(record["choices"], json!([{"params": params}]));

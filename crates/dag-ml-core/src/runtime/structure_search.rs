@@ -545,6 +545,7 @@ impl HostHpoProposalSource for Trials<'_> {
             },
             node_params: trial.param_overrides_by_node()?,
             error: None,
+            failed_fold: None,
             score: None,
             elapsed_ns: None,
         });
@@ -555,8 +556,9 @@ impl HostHpoProposalSource for Trials<'_> {
     fn evaluation_failed(&mut self, index: u32, error: DagMlError) -> DagMlError {
         let trial = self.records.last_mut().expect("a planned trial");
         let choices = describe(&trial.choices);
-        if let DagMlError::OperatorFailure { summary, .. } = &error {
+        if let DagMlError::OperatorFailure { summary, fold, .. } = &error {
             trial.error = Some(summary.clone());
+            trial.failed_fold = fold.as_deref().cloned();
             self.failures.push(format!("{choices} ({summary})"));
         }
         error_in(error, format_args!("trial {index} ({choices})"))

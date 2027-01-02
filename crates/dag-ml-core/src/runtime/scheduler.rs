@@ -43,14 +43,16 @@ impl PhaseScope {
                     message,
                     summary,
                     pruned,
+                    ..
                 },
                 Some(fold),
             ) if self.phase == Phase::FitCv => {
-                let (error, fold) = (summary.trim_end_matches('.'), fold.as_str());
-                let fold = fold.trim_start_matches("fold").trim_start_matches(':');
+                let (error, name) = (summary.trim_end_matches('.'), fold.as_str());
+                let name = name.trim_start_matches("fold").trim_start_matches(':');
                 DagMlError::OperatorFailure {
                     message,
-                    summary: format!("{error}, fold {fold}"),
+                    summary: format!("{error}, fold {name}"),
+                    fold: Some(Box::new(fold.clone())),
                     pruned,
                 }
             }
