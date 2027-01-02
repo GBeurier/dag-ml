@@ -166,6 +166,17 @@ mod tests {
     }
 
     #[test]
+    fn a_search_of_a_step_compiles_with_a_metric_of_the_host() {
+        let own = json!({"class": "python:lab.metrics.worst_error"});
+        let recipe = json!({"pipeline": [{"model": {"class": "n4m:models.pls"},
+            "finetune_params": {"model_params": {"n_components": [1, 2]}, "metric": own}}]});
+        let text = recipe.to_string();
+        let spec = crate::dsl::parse_pipeline_dsl_json(text.as_bytes()).unwrap();
+        let written = serde_json::to_string(&spec).unwrap();
+        assert!(written.contains(&own.to_string()), "{written}");
+    }
+
+    #[test]
     fn a_metric_of_the_host_needs_a_direction_and_a_name_of_its_own() {
         let own = json!({"class": "python:lab.worst_error"});
         let refusal = |more: Value| {

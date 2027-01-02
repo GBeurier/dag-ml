@@ -330,7 +330,7 @@ pub struct PipelineDslTuningSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampler: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metric: Option<String>,
+    pub metric: Option<DslMetric>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_params: BTreeMap<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
