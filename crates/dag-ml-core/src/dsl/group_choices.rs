@@ -1,10 +1,16 @@
-//! A choice inside a branch by metadata or by source. Each group chooses for itself, so the
+//! What the branches of a recipe need before its generators expand.
+//!
+//! A choice inside a branch by metadata or by source: each group chooses for itself, so the
 //! choices of the groups are combined, as those of two steps are. The generators expand before
 //! the groups are known: the shared list of steps is written once for each group first.
+//!
+//! A generator as the value of `branch`: each of its values is a branch of the same pipeline.
 
-use super::training_request::unsupported;
+use super::training_request::{all_variants, unsupported};
+use super::variant_changes::steps_name;
 use super::*;
 use crate::generation::template::TemplateValue;
+use indexmap::IndexMap;
 
 /// More variants than this come with a notice.
 const MANY_VARIANTS: usize = 100;
@@ -121,71 +127,108 @@ fn write_for_each_group(
     Ok(true)
 }
 
-/// Prepare the generated branches of a recipe for the generators. A merge has no branches: it
-/// names some.
-pub(super) fn keep_branch_steps_together(value: &mut TemplateValue) -> Result<()> {
-    let has = |step: &TemplateValue, key: &str| matches!(step, TemplateValue::Object(fields) if fields.contains_key(key));
-    match value {
-        TemplateValue::Array(items) => {
-            for index in 0..items.len() {
-                let merges = items.get(index + 1).is_some_and(|next| has(next, "merge"));
-                if let TemplateValue::Object(fields) = &mut items[index] {
-                    let chosen = fields.get_mut("branch").is_some_and(keep_steps_together);
-                    if chosen && merges {
-                        let detail = "`_or_` chooses one branch for each variant, so the `merge` after it joins nothing. To join the branches, write their list: \
-                             `{\"branch\": [[a], [b]]}`. To compare them, remove the `merge`";
-                        return Err(refuse("dsl.pipeline", "branch", detail));
+/// Writes the branches that a generator gives: `{"branch": {"_or_": [a, b]}}` has the branches `a`
+/// and `b`, where a generator elsewhere gives one pipeline for each value.
+pub(super) struct GeneratedBranches<'a> {
+    options: &'a DslGenerationOptions,
+    /// The number of generators read. Each one draws for itself.
+    read: u64,
+    /// Whether one of them draws without a seed.
+    pub(super) draws_unseeded: bool,
+}
+
+impl<'a> GeneratedBranches<'a> {
+    pub(super) fn new(options: &'a DslGenerationOptions) -> Self {
+        Self {
+            options,
+            read: 0,
+            draws_unseeded: false,
+        }
+    }
+
+    pub(super) fn write(&mut self, value: &mut TemplateValue) -> Result<()> {
+        match value {
+            TemplateValue::Array(items) => items.iter_mut().try_for_each(|item| self.write(item)),
+            TemplateValue::Object(fields) => {
+                for (key, item) in fields.iter_mut() {
+                    // A merge has no branches: it names some.
+                    if key != "merge" {
+                        self.write(item)?;
+                    }
+                    if key == "branch" {
+                        self.write_branches(item)?;
                     }
                 }
-                keep_branch_steps_together(&mut items[index])?;
+                Ok(())
             }
-            Ok(())
+            _ => Ok(()),
         }
-        TemplateValue::Object(fields) => {
-            if let Some(branch) = fields.get_mut("branch") {
-                keep_steps_together(branch);
+    }
+
+    fn write_branches(&mut self, branch: &mut TemplateValue) -> Result<()> {
+        let TemplateValue::Object(fields) = branch else {
+            return Ok(());
+        };
+        let generates = |key: &String| COMPAT_GENERATOR_KEYWORDS.contains(&key.as_str());
+        if !fields.keys().any(generates) || fields.keys().any(|key| key.starts_with("by_")) {
+            return Ok(());
+        }
+        let selects = |key: &String| COMPAT_SELECTION_KEYS.contains(&key.as_str());
+        let selects = fields.keys().any(selects);
+        if let Some(TemplateValue::Array(choices)) = fields.get_mut("_or_") {
+            // A choice between complete sets of branches gives one pipeline for each set.
+            if !selects && choices.iter().any(is_set) {
+                for choice in choices.iter_mut().filter(|choice| !is_set(choice)) {
+                    let steps = match &*choice {
+                        TemplateValue::Array(_) => choice.clone(),
+                        step => TemplateValue::Array(vec![step.clone()]),
+                    };
+                    *choice = TemplateValue::Array(vec![steps]);
+                }
+                return Ok(());
             }
-            let mut inner = fields.iter_mut().filter(|(key, _)| *key != "merge");
-            inner.try_for_each(|(_, item)| keep_branch_steps_together(item))
         }
-        _ => Ok(()),
+        self.read += 1;
+        let template = self.options.expand(branch.clone(), self.read)?;
+        self.draws_unseeded |= template.draws_unseeded();
+        let mut branches = IndexMap::new();
+        for variant in all_variants(&template)?.variants {
+            let steps = match variant.value {
+                TemplateValue::Null => Vec::new(),
+                TemplateValue::Array(steps) => steps,
+                step => vec![step],
+            };
+            let steps = TemplateValue::Array(steps);
+            let place = format!("branch_{}", branches.len());
+            let name = steps_name(&serde_json::to_value(&steps)?);
+            let name = name.filter(|name| !is_reserved_branch_name(name) && name != "branches");
+            let name = name.unwrap_or(place);
+            let mut names = (2..).map(|number| format!("{name}_{number}"));
+            let name = match branches.contains_key(&name) {
+                true => names.find(|name| !branches.contains_key(name)),
+                false => None,
+            }
+            .unwrap_or(name);
+            branches.insert(name, steps);
+        }
+        *branch = TemplateValue::Object(branches);
+        Ok(())
     }
 }
 
-/// `{"branch": {"_or_": [[a, b], c]}}` chooses the steps of one branch. The list of the steps
-/// would else become the list of the branches, and the fields of a single step their names.
-/// Tells whether each choice is one branch.
-fn keep_steps_together(branch: &mut TemplateValue) -> bool {
-    let TemplateValue::Object(fields) = branch else {
-        return false;
-    };
-    let several = |key: &str| COMPAT_SELECTION_KEYS.contains(&key) && key != "count";
-    if fields.keys().any(|key| several(key)) {
-        return false;
-    }
-    let Some(TemplateValue::Array(choices)) = fields.get_mut("_or_") else {
-        return false;
-    };
+/// Whether a choice holds complete branches: a list of lists, or lists with names.
+fn is_set(choice: &TemplateValue) -> bool {
     let is_list = |value: &TemplateValue| matches!(value, TemplateValue::Array(_));
-    let is_step = |key: &String| key == "class" || COMPAT_STEP_KEYWORDS.contains(&key.as_str());
-    let mut single = true;
-    for steps in choices {
-        let one = match &*steps {
-            TemplateValue::Array(items) if items.iter().any(is_list) => {
-                // Its branches, which are one or several.
-                single &= items.len() == 1;
-                continue;
-            }
-            TemplateValue::Array(_) => steps.clone(),
-            TemplateValue::Object(fields) if !fields.keys().any(is_step) => {
-                single &= fields.len() == 1 && !fields.keys().any(|key| key.starts_with("by_"));
-                continue;
-            }
-            step => TemplateValue::Array(vec![step.clone()]),
-        };
-        *steps = TemplateValue::Array(vec![one]);
+    match choice {
+        TemplateValue::Array(items) => !items.is_empty() && items.iter().all(is_list),
+        TemplateValue::Object(fields) => !fields.keys().any(|key| {
+            let key = key.as_str();
+            COMPAT_PLAIN_OPERATOR_KEYS.contains(&key)
+                || COMPAT_STEP_KEYWORDS.contains(&key)
+                || COMPAT_GENERATOR_KEYWORDS.contains(&key)
+        }),
+        _ => false,
     }
-    single
 }
 
 /// Whether the lists have names, and are not a choice themselves.
@@ -212,23 +255,76 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// nirs4all 1.6 joined all the choices. A variant has one of them, so the merge would join
-    /// nothing, and another model would answer without a word.
-    #[test]
-    fn a_merge_after_a_choice_of_one_branch_is_refused() {
-        let kept = |branch: serde_json::Value, after: serde_json::Value| {
-            let steps = json!([{"branch": branch}, after]);
-            let mut steps: TemplateValue = serde_json::from_value(steps).unwrap();
-            keep_branch_steps_together(&mut steps)
+    fn written(branch: serde_json::Value) -> serde_json::Value {
+        let options = DslGenerationOptions {
+            seed: Some(1),
+            ..Default::default()
         };
-        let merge = json!({"merge": "features"});
-        for one in [json!(["SNV", "MSC"]), json!([["SNV", "D1"], ["MSC"]])] {
-            let error = kept(json!({"_or_": one}), merge.clone()).unwrap_err();
-            assert!(error.to_string().contains("joins nothing"), "{error}");
-            kept(json!({"_or_": one}), json!({"model": "Ridge"})).unwrap();
+        let mut steps = serde_json::from_value(json!([{ "branch": branch }])).unwrap();
+        GeneratedBranches::new(&options).write(&mut steps).unwrap();
+        serde_json::to_value(steps).unwrap()[0]["branch"].clone()
+    }
+
+    /// The names are those of nirs4all 1.6.1 and 1.10: the steps, with their parameters.
+    #[test]
+    fn a_generator_gives_one_branch_for_each_value() {
+        let class = |name: &str| json!({"class": format!("sklearn.preprocessing.{name}")});
+        let (scale, minmax) = (class("StandardScaler"), class("MinMaxScaler"));
+        let pca = |count: i64| json!({"class": "lib.PCA", "params": {"n_components": count}});
+        let named = json!({"class": "lib.PCA", "name": "few"});
+        for (generator, expected) in [
+            (
+                json!({"_or_": [scale, minmax]}),
+                json!({"StandardScaler": [scale], "MinMaxScaler": [minmax]}),
+            ),
+            (
+                json!({"_or_": [[scale, pca(2)], named, null, null, scale, scale]}),
+                json!({"StandardScaler_PCA(n_components=2)": [scale, pca(2)], "few": [named],
+                    "branch_2": [], "branch_3": [], "StandardScaler": [scale],
+                    "StandardScaler_2": [scale]}),
+            ),
+            (
+                json!({"_or_": [scale, minmax, pca(2)], "pick": 2}),
+                json!({"StandardScaler_MinMaxScaler": [scale, minmax],
+                    "StandardScaler_PCA(n_components=2)": [scale, pca(2)],
+                    "MinMaxScaler_PCA(n_components=2)": [minmax, pca(2)]}),
+            ),
+            (
+                json!({"_cartesian_": [{"_or_": [scale, minmax]}, {"_or_": [pca(2), null]}]}),
+                json!({"StandardScaler_PCA(n_components=2)": [scale, pca(2)],
+                    "StandardScaler": [scale, null],
+                    "MinMaxScaler_PCA(n_components=2)": [minmax, pca(2)],
+                    "MinMaxScaler": [minmax, null]}),
+            ),
+            (
+                json!({"_grid_": {"class": ["lib.PCA"], "n_components": [2, 3]}}),
+                json!({"PCA(n_components=2)": [{"class": "lib.PCA", "n_components": 2}],
+                    "PCA(n_components=3)": [{"class": "lib.PCA", "n_components": 3}]}),
+            ),
+            (
+                json!({"_or_": [{"model": scale, "name": "one"}, {"model": pca(2)}]}),
+                json!({"one": [{"model": scale, "name": "one"}],
+                    "PCA(n_components=2)": [{"model": pca(2)}]}),
+            ),
+        ] {
+            let branches = written(generator.clone());
+            // The order is the one of the choices.
+            assert_eq!(branches.to_string(), expected.to_string(), "{generator}");
         }
-        // Each choice has two branches to join.
-        let several = json!({"_or_": [[["SNV"], ["MSC"]], {"a": ["SNV"], "b": ["D1"]}]});
-        kept(several, merge).unwrap();
+    }
+
+    /// A choice between sets of branches stays a choice, and a plain list is no generator.
+    #[test]
+    fn a_choice_of_several_branches_stays_a_choice() {
+        for branch in [
+            json!({"_or_": [[["SNV"], ["MSC"]], {"a": ["SNV"], "b": ["D1"]}]}),
+            json!({"_or_": [{"by_source": true, "steps": ["SNV"]}, [["SNV"]]]}),
+            json!([{"_or_": ["SNV", "MSC"]}]),
+        ] {
+            assert_eq!(written(branch.clone()), branch);
+        }
+        let mixed = written(json!({"_or_": ["SNV", ["D1"], [["SNV"], ["MSC"]]]}));
+        let expected = json!({"_or_": [[["SNV"]], [["D1"]], [["SNV"], ["MSC"]]]});
+        assert_eq!(mixed, expected);
     }
 }

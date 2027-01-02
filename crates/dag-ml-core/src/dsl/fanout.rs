@@ -234,10 +234,6 @@ pub(crate) fn expand_auto_separation_branch(
     id_map: &mut NodeIdRewriteMap,
 ) -> Result<PipelineDslBranchStep> {
     let template = &step.branches[0];
-    // Reject template bodies that carry node-id CROSS-references this slice does
-    // not fully rewrite (merge selector `model` refs, concat inner operator ids),
-    // rather than silently leaving them dangling after the per-branch rename.
-    reject_unsupported_template_constructs(&template.id, &template.steps)?;
     let relations = envelope.coordinator_relations.as_ref().ok_or_else(|| {
         DagMlError::GraphValidation(format!(
             "data-aware fan-out of branch `{}` requires coordinator relations in the envelope",
@@ -267,7 +263,7 @@ pub(crate) fn expand_auto_separation_branch(
         // Each cloned branch needs unique node ids — the template body is reused
         // verbatim, so suffix every node id. The collected old->new ids feed the
         // top-level data_bindings/param_override rewrite + validation.
-        rewrite_branch_step_ids(&mut branch.steps, &suffix, id_map)?;
+        rewrite_branch_step_ids(&mut branch.steps, &format!("__{suffix}"), id_map)?;
         branches.push(branch);
     }
 
@@ -511,69 +507,26 @@ pub(crate) fn fanout_value_suffix(value: &serde_json::Value) -> String {
         sanitized.to_string()
     }
 }
-/// Reject template bodies that contain node-id cross-referencing constructs
-/// (merge / merge_model / concat_transform) which this slice does not fully
-/// rewrite. Leaving their internal refs (merge selector `model`, concat inner
-/// operator ids) unrewritten after the per-branch rename would dangle, so fail
-/// loud instead. Plain operator/model/transform bodies, nested sequences,
-/// generators and nested branches are supported (their ids carry no sibling
-/// cross-references).
-pub(crate) fn reject_unsupported_template_constructs(
-    template_id: &str,
-    steps: &[PipelineDslStep],
-) -> Result<()> {
-    for step in steps {
-        let unsupported = match step {
-            PipelineDslStep::Merge(_) => Some("merge"),
-            PipelineDslStep::MergeModel(_) => Some("merge_model"),
-            PipelineDslStep::ConcatTransform(_) => Some("concat_transform"),
-            _ => None,
-        };
-        if let Some(kind) = unsupported {
-            return Err(DagMlError::GraphValidation(format!(
-                "data-aware fan-out of branch `{template_id}` does not support a `{kind}` step \
-                 inside the auto-separation template (its node-id cross-references cannot be \
-                 safely cloned per partition in this slice)"
-            )));
-        }
-        // Recurse into containers so a deeply-nested merge/concat is also caught.
-        match step {
-            PipelineDslStep::Sequential(sequence) => {
-                reject_unsupported_template_constructs(template_id, &sequence.steps)?;
-            }
-            PipelineDslStep::Branch(branch) => {
-                for nested in &branch.branches {
-                    reject_unsupported_template_constructs(template_id, &nested.steps)?;
-                }
-            }
-            PipelineDslStep::Generator(generator) => {
-                for nested in &generator.branches {
-                    reject_unsupported_template_constructs(template_id, &nested.steps)?;
-                }
-                for stage in &generator.stages {
-                    for nested in &stage.branches {
-                        reject_unsupported_template_constructs(template_id, &nested.steps)?;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-/// Suffix every node id inside a cloned template branch so the per-partition
-/// copies have unique node ids, recording each old->new mapping into `id_map`
-/// so the caller can rewrite top-level references (data_bindings) and reject
-/// unrewritable ones (generation param_overrides). DSL steps connect by
-/// sequential data flow, not by id cross-reference, so suffixing the node ids is
-/// sufficient for the supported template constructs.
+/// End every node id of a copy of some steps with `ending`, and rewrite the
+/// references between these steps, as those of a merge to its models. Each
+/// old->new mapping goes into `id_map`, so the caller can rewrite the references
+/// from elsewhere (data_bindings, generation param_overrides).
 pub(crate) fn rewrite_branch_step_ids(
     steps: &mut [PipelineDslStep],
-    suffix: &str,
+    ending: &str,
     id_map: &mut NodeIdRewriteMap,
 ) -> Result<()> {
+    let mut own = NodeIdRewriteMap::new();
     for step in steps.iter_mut() {
-        rewrite_step_id(step, suffix, id_map)?;
+        rewrite_step_id(step, ending, &mut own)?;
+    }
+    let names = own.iter().map(|(old, new)| (old.clone(), new[0].clone()));
+    let names = names.collect();
+    for step in steps.iter_mut() {
+        rewrite_step_node_refs(step, &names)?;
+    }
+    for (old, new) in own {
+        id_map.entry(old).or_default().extend(new);
     }
     Ok(())
 }
@@ -585,16 +538,16 @@ pub(crate) fn record_rewrite(id_map: &mut NodeIdRewriteMap, old_id: &NodeId, new
 }
 pub(crate) fn suffix_and_record(
     id: &NodeId,
-    suffix: &str,
+    ending: &str,
     id_map: &mut NodeIdRewriteMap,
 ) -> Result<NodeId> {
-    let new_id = NodeId::new(format!("{}__{suffix}", id.as_str()))?;
+    let new_id = NodeId::new(format!("{}{ending}", id.as_str()))?;
     record_rewrite(id_map, id, &new_id);
     Ok(new_id)
 }
 pub(crate) fn rewrite_step_id(
     step: &mut PipelineDslStep,
-    suffix: &str,
+    ending: &str,
     id_map: &mut NodeIdRewriteMap,
 ) -> Result<()> {
     match step {
@@ -611,42 +564,42 @@ pub(crate) fn rewrite_step_id(
         | PipelineDslStep::Model(op)
         | PipelineDslStep::Tuner(op)
         | PipelineDslStep::Chart(op) => {
-            op.id = suffix_and_record(&op.id, suffix, id_map)?;
+            op.id = suffix_and_record(&op.id, ending, id_map)?;
         }
-        // merge / merge_model / concat are rejected upstream by
-        // reject_unsupported_template_constructs; keep their id rewrite for
-        // completeness if that gate ever relaxes.
         PipelineDslStep::ConcatTransform(concat) => {
-            concat.id = suffix_and_record(&concat.id, suffix, id_map)?;
+            concat.id = suffix_and_record(&concat.id, ending, id_map)?;
+            for op in concat.branches.iter_mut().flat_map(|one| &mut one.steps) {
+                op.id = suffix_and_record(&op.id, ending, id_map)?;
+            }
         }
         PipelineDslStep::Merge(merge) => {
-            merge.id = suffix_and_record(&merge.id, suffix, id_map)?;
+            merge.id = suffix_and_record(&merge.id, ending, id_map)?;
         }
         PipelineDslStep::MergeModel(merge) => {
-            merge.id = suffix_and_record(&merge.id, suffix, id_map)?;
+            merge.id = suffix_and_record(&merge.id, ending, id_map)?;
         }
         PipelineDslStep::Sequential(sequence) => {
             if let Some(id) = sequence.id.as_ref() {
-                sequence.id = Some(suffix_and_record(id, suffix, id_map)?);
+                sequence.id = Some(suffix_and_record(id, ending, id_map)?);
             }
-            rewrite_branch_step_ids(&mut sequence.steps, suffix, id_map)?;
+            rewrite_branch_step_ids(&mut sequence.steps, ending, id_map)?;
         }
         PipelineDslStep::Branch(branch) => {
             for nested in branch.branches.iter_mut() {
-                rewrite_branch_step_ids(&mut nested.steps, suffix, id_map)?;
+                rewrite_branch_step_ids(&mut nested.steps, ending, id_map)?;
             }
         }
         PipelineDslStep::Generator(generator) => {
-            generator.id = suffix_and_record(&generator.id, suffix, id_map)?;
+            generator.id = suffix_and_record(&generator.id, ending, id_map)?;
             for nested in generator.branches.iter_mut() {
-                rewrite_branch_step_ids(&mut nested.steps, suffix, id_map)?;
+                rewrite_branch_step_ids(&mut nested.steps, ending, id_map)?;
             }
             for stage in generator.stages.iter_mut() {
                 for nested in stage.branches.iter_mut() {
-                    rewrite_branch_step_ids(&mut nested.steps, suffix, id_map)?;
+                    rewrite_branch_step_ids(&mut nested.steps, ending, id_map)?;
                 }
             }
-            rewrite_branch_step_ids(&mut generator.tail, suffix, id_map)?;
+            rewrite_branch_step_ids(&mut generator.tail, ending, id_map)?;
         }
     }
     Ok(())

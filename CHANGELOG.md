@@ -9,6 +9,15 @@
 
 ### Added
 
+- The steps between a branch and its merge, or the end of the recipe, run on every branch: transforms, `y_processing`, `exclude`, `sample_augmentation` and several models, with `finetune_params` or a generator. Only plain models could follow a branch.
+- The list of a group of `by_metadata` holds several models, `exclude`, `sample_augmentation`, `feature_augmentation`, `concat_transform` and other branches, which learn from the rows of the group. A model after the groups, without a merge, gives one model for each group.
+- `{"branch": {"_or_": [...]}}` before a model gives one branch for each choice, with the name of the choice.
+- `null` is a choice of `y_processing` and of the other steps that can be absent, and `y_processing_params` holds the parameters beside the class.
+- An augmenter of `transformers` can have its own scope, `{"transformer": ..., "variation_scope": "batch"}`.
+- `concat_transform` takes a `name`, and another `concat_transform` in its list or in the list of `feature_augmentation`.
+- `proba` beside `"predictions"` in a merge holds for every branch, `na_policy: ignore` leaves the missing values to the operator, and `auto_transfer_preproc` takes `true` or the name of a preset.
+- `SampleAugmentation::scope` gives the scope of one augmenter. `own_scopes` is in the step only when an augmenter has its own.
+- `force_layout` beside a model passes to the library of the model. A transform still takes `2d` alone.
 - `DslListedFolds::of_samples` places the folds of a file that names its samples.
 - `refit` of a recipe takes a list of criteria, each with `top_k`, `ranking` (`rmsecv` or `mean_val`) and `metric`. A final
   fit that fails leaves the cross-validation and the other final models.

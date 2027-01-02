@@ -2,6 +2,8 @@
 //! filter (`by_filter`, `by_tag`), or to the chain of its group in a metadata
 //! column (`by_metadata`), and join the rows of the chains again.
 
+use super::shared_steps::add_copy;
+use super::training_finals::keep_models;
 use super::*;
 
 /// The option of a branch by metadata: the training rows that a group needs to have a branch.
@@ -15,7 +17,9 @@ pub const ROW_MARK_FLAGGED: &str = "flagged";
 
 type Object = serde_json::Map<String, serde_json::Value>;
 
-const GROUP_MODEL_HINT: &str = "; for one model in each group, write one model at the end of each list, and the branch or {\"merge\": \"concat\"} as the last step of the recipe";
+const GROUP_STEPS: &str = "the list of a group holds transforms, `y_processing`, `exclude`, augmentations, models, and plain branches without models that end with {\"merge\": \"features\"}";
+const GROUP_WITHOUT_MODEL: &str = "without a model, the list of a group holds X transforms only: put `exclude`, an augmentation or `y_processing` before the branch, or write a model at the end of each list";
+const GROUP_END: &str = "the models of the groups end the recipe: the branch is its last step, alone or before {\"merge\": \"concat\"}";
 
 impl CompatDslLowerer {
     /// Lower a row branch to the tag node of its filter, one branch for each mark
@@ -112,7 +116,7 @@ impl CompatDslLowerer {
         let Some(chains) = branch["steps"].as_object() else {
             // One chain for every row: the tag only annotates them.
             let at = format!("{at}.branch.steps");
-            steps.extend(self.lower_row_chain(&branch["steps"], &at, None)?);
+            steps.extend(self.lower_row_chain(&branch["steps"], &at)?);
             self.mark(&mut steps, path, position);
             return Ok(Some((steps, consumed)));
         };
@@ -133,7 +137,7 @@ impl CompatDslLowerer {
                 id,
                 selector: Some(serde_json::json!({ "tag": mark })),
                 metadata,
-                steps: self.lower_row_chain(chain, &format!("{at}.branch.steps.{key}"), None)?,
+                steps: self.lower_row_chain(chain, &format!("{at}.branch.steps.{key}"))?,
             });
         }
         let branch = PipelineDslBranchStep {
@@ -147,9 +151,9 @@ impl CompatDslLowerer {
     }
 
     /// One list of steps is a template: the training request makes one branch of it
-    /// for each group of the training rows. An object names the groups. A model at the
-    /// end of each list is one model for each group, and the join of their predictions
-    /// ends the recipe, written or not.
+    /// for each group of the training rows. An object names the groups. Each group runs its
+    /// list, then the steps up to the merge. With models, each model of a list is one model for
+    /// each group, and the join of their predictions ends the recipe, written or not.
     fn lower_metadata_branch(
         &mut self,
         values: &[serde_json::Value],
@@ -179,13 +183,9 @@ impl CompatDslLowerer {
             })
         });
         let grouped = grouped.transpose()?;
-        let next = next_step_index(values, index);
-        let merge = next.unwrap_or(index);
-        if next.is_some_and(|next| !joins_rows(&values[next])) {
-            return Err(DagMlError::GraphValidation(format!("{at}: a branch by metadata needs {{\"merge\": \"features\"}} or {{\"merge\": \"concat\"}} just after it, then one model. With one model for each group, the branch or {{\"merge\": \"concat\"}} is the last step")));
-        }
-        let ends = next.is_none_or(|merge| {
-            is_concat(&values[merge]["merge"]) && next_step_index(values, merge).is_none()
+        let (tail, merge) = self.lower_group_tail(values, index, path)?;
+        let ends = merge.is_none_or(|merge| {
+            values[merge]["merge"] != "features" && next_step_index(values, merge).is_none()
         });
         let id = sanitize_branch_id(column, 0);
         let chain = |id, selector, steps| PipelineDslBranch {
@@ -245,7 +245,7 @@ impl CompatDslLowerer {
                     Some(chains) => (&chains[name], format!("{at}.steps.{name}")),
                     None => (&branch["steps"], format!("{at}.steps")),
                 };
-                let steps = self.lower_row_chain(steps, &at, Some(ends))?;
+                let steps = self.lower_group_list(steps, &at)?;
                 let selector = branch_selector_for_value(
                     BranchViewMode::ByMetadata,
                     Some(column),
@@ -255,6 +255,9 @@ impl CompatDslLowerer {
                 step.branches.push(chain(id, Some(selector), steps));
             }
         } else if let Some(chains) = branch["steps"].as_object() {
+            if chains.is_empty() {
+                return Err(refuse("`steps` names no group".into()));
+            }
             let mut names = chains
                 .keys()
                 .cloned()
@@ -264,7 +267,7 @@ impl CompatDslLowerer {
             for (name, suffix) in names.iter().zip(fanout_value_suffixes(&names)?) {
                 let key = name.as_str().unwrap_or_default();
                 let at = format!("{at}.steps.{key}");
-                let steps = self.lower_row_chain(&chains[key], &at, Some(ends))?;
+                let steps = self.lower_group_list(&chains[key], &at)?;
                 let selector =
                     branch_selector_for_value(BranchViewMode::ByMetadata, Some(column), name);
                 let id = format!("{id}__{suffix}");
@@ -272,14 +275,93 @@ impl CompatDslLowerer {
             }
         } else {
             let at = format!("{at}.steps");
-            let steps = self.lower_row_chain(&branch["steps"], &at, Some(ends))?;
+            let steps = self.lower_group_list(&branch["steps"], &at)?;
             step.selector = Some(serde_json::json!({ "metadata_key": column }));
             let template = DSL_AUTO_SEPARATE_METADATA_KEY.to_string();
             step.metadata.insert(template, true.into());
             step.branches.push(chain(id, None, steps));
         }
-        let steps = self.join_chains(step, path, [index, merge])?;
-        Ok((steps.into(), merge - index + 1))
+        let several = step.branches.len() > 1;
+        let mut pipelines = Vec::new();
+        for (at, one) in step.branches.iter_mut().enumerate() {
+            add_copy(one, &tail, several)?;
+            let lists = group_pipelines(std::mem::take(&mut one.steps))
+                .map_err(|detail| refuse(format!("the group `{}`: {detail}", one.id)))?;
+            pipelines.resize_with(pipelines.len().max(lists.len()), Vec::new);
+            for (lists, steps) in pipelines.iter_mut().zip(lists) {
+                // A group before this one has fewer models.
+                lists.resize(at, Vec::new());
+                lists.push(steps);
+            }
+        }
+        let trains = |steps: &Vec<PipelineDslStep>| steps.iter().any(step_has_prediction);
+        let has_models = pipelines.iter().flatten().any(trains);
+        if has_models && !ends {
+            return Err(refuse(GROUP_END.into()));
+        }
+        if has_models
+            && !(pipelines.iter())
+                .all(|lists| lists.len() == step.branches.len() && lists.iter().all(trains))
+        {
+            return Err(refuse("each group needs the same number of models: the first models of the groups give one result, the second ones another".into()));
+        }
+        let mut joined = Vec::new();
+        for (number, lists) in (1..).zip(pipelines) {
+            let mut step = step.clone();
+            for (one, steps) in step.branches.iter_mut().zip(lists) {
+                one.steps = steps;
+                if number > 1 {
+                    let ending = format!(".model_{number}");
+                    rewrite_branch_step_ids(&mut one.steps, &ending, &mut BTreeMap::new())?;
+                }
+            }
+            joined.extend(self.join_chains(step, path, [index, merge.unwrap_or(index)])?);
+        }
+        Ok((joined, merge.unwrap_or(values.len() - 1) - index + 1))
+    }
+
+    /// The steps after the branch by metadata at `index` that each group runs, and the place of
+    /// the merge that joins the groups. Without one, they are the rest of the recipe.
+    fn lower_group_tail(
+        &mut self,
+        values: &[serde_json::Value],
+        index: usize,
+        path: &str,
+    ) -> Result<(Vec<PipelineDslStep>, Option<usize>)> {
+        let mut tail = vec![serde_json::Value::Null; values.len()];
+        // A plain branch after this one has its own merge.
+        let mut in_branch = false;
+        let mut merge = None;
+        for (at, value) in values.iter().enumerate().skip(index + 1) {
+            let step = format!("{path}[{at}]");
+            if value.get("merge").is_some() || value.get("merge_sources").is_some() {
+                if joins_rows(value) && (!in_branch || is_concat(&value["merge"])) {
+                    merge = Some(at);
+                    break;
+                }
+                if !std::mem::take(&mut in_branch) {
+                    return Err(DagMlError::GraphValidation(format!("{step}: after a branch by metadata, this merge is {{\"merge\": \"concat\"}} or {{\"merge\": \"features\"}}. {GROUP_END}")));
+                }
+            }
+            in_branch |= value.get("branch").is_some();
+            // A split is not a step of the groups.
+            if !self.consume_side_effect_step(value, &step, false)? {
+                tail[at] = value.clone();
+            }
+        }
+        Ok((self.lower_pipeline_fragment(&tail.into(), path)?, merge))
+    }
+
+    fn lower_group_list(
+        &mut self,
+        list: &serde_json::Value,
+        path: &str,
+    ) -> Result<Vec<PipelineDslStep>> {
+        if !list.is_array() {
+            let detail = format!("{path}: the steps of a group are a list");
+            return Err(DagMlError::GraphValidation(detail));
+        }
+        self.lower_pipeline_fragment(list, path)
     }
 
     /// One list of steps is a template for every source. An object gives one list to each
@@ -359,24 +441,106 @@ impl CompatDslLowerer {
         Ok(steps)
     }
 
-    /// `group` is for a branch by metadata: whether the join of its chains ends the
-    /// recipe, so that they can hold a model.
     fn lower_row_chain(
         &mut self,
         chain: &serde_json::Value,
         path: &str,
-        group: Option<bool>,
     ) -> Result<Vec<PipelineDslStep>> {
         let steps = self.lower_pipeline_fragment(chain, path)?;
-        let models = group == Some(true) && is_model_chain(&steps);
-        if chain.is_array() && (models || is_transform_chain(&steps)) {
+        if chain.is_array() && is_transform_chain(&steps) {
             return Ok(steps);
         }
-        let hint = group.map_or("", |_| GROUP_MODEL_HINT);
         Err(DagMlError::GraphValidation(format!(
-            "{path}: a chain of rows is a list of one or more X transforms{hint}"
+            "{path}: a chain of rows is a list of one or more X transforms"
         )))
     }
+}
+
+/// The pipelines of the list of a group: one for each of its models, with the steps that lead to
+/// it, or the list itself when it only prepares X.
+fn group_pipelines(
+    steps: Vec<PipelineDslStep>,
+) -> std::result::Result<Vec<Vec<PipelineDslStep>>, &'static str> {
+    if steps.is_empty() {
+        return Err("its list has no step");
+    }
+    let mut models = Vec::new();
+    models_of(&steps, &mut models);
+    let has_model = steps.iter().any(step_has_prediction);
+    if let Some(refused) = refused_in_group(&steps, has_model) {
+        return Err(refused);
+    }
+    if !has_model {
+        return Ok(vec![steps]);
+    }
+    let keep = |kept: BTreeSet<NodeId>, dropped: &mut Vec<_>| {
+        let mut steps = steps.clone();
+        keep_models(&mut steps, &kept, false, "", dropped);
+        steps
+    };
+    let mut dropped = Vec::new();
+    keep(models.iter().cloned().collect(), &mut dropped);
+    if !dropped.is_empty() {
+        return Err(
+            "no model follows the last step of a list: write a model there, or remove the step",
+        );
+    }
+    let one = |model| {
+        let mut steps = keep(BTreeSet::from([model]), &mut Vec::new());
+        // The branch that leads to this model alone: its steps are those of the group.
+        while let Some(PipelineDslStep::Branch(last)) =
+            steps.pop_if(|last| matches!(last, PipelineDslStep::Branch(_)))
+        {
+            steps.extend(last.branches.into_iter().flat_map(|branch| branch.steps));
+        }
+        steps
+    };
+    Ok(models.into_iter().map(one).collect())
+}
+
+/// The models of these steps and of their plain branches, in written order.
+fn models_of(steps: &[PipelineDslStep], found: &mut Vec<NodeId>) {
+    for step in steps {
+        match step {
+            PipelineDslStep::Model(step) => found.push(step.id.clone()),
+            PipelineDslStep::Branch(step) => {
+                let branches = step.branches.iter();
+                branches.for_each(|branch| models_of(&branch.steps, found));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Why a group cannot run these steps. `trains`: a model learns from them. Without one, the
+/// join of the groups needs every row that entered the branch.
+fn refused_in_group(steps: &[PipelineDslStep], trains: bool) -> Option<&'static str> {
+    use PipelineDslStep::*;
+    let joins = |at: usize| {
+        matches!(steps.get(at), Some(Merge(merge)) if merge.merge_mode == "features"
+            && merge.output_as == PipelineDslMergeOutput::Features)
+    };
+    let mut steps = steps.iter().enumerate();
+    steps.find_map(|(at, step)| match step {
+        Transform(_) | ConcatTransform(_) => None,
+        Model(_) | YTransform(_) | Exclude(_) | SampleAugmentation(_) | Augmentation(_)
+            if trains =>
+        {
+            None
+        }
+        YTransform(_) | Exclude(_) | SampleAugmentation(_) | Augmentation(_) => {
+            Some(GROUP_WITHOUT_MODEL)
+        }
+        Branch(step)
+            if step.mode == PipelineDslBranchMode::Duplication && (trains || joins(at + 1)) =>
+        {
+            let trains = trains && !joins(at + 1);
+            let mut branches = step.branches.iter();
+            branches.find_map(|branch| refused_in_group(&branch.steps, trains))
+        }
+        Merge(_) if joins(at) => None,
+        _ => Some(GROUP_STEPS),
+    })
 }
 
 /// Whether the branch at `index` has the shape that a row branch lowers to.
@@ -402,7 +566,8 @@ pub(crate) fn routes_marked_rows(steps: &[PipelineDslStep], index: usize) -> boo
 /// Whether the branch at `index` has one chain for each group of one metadata
 /// column, and the join of all of them.
 pub(crate) fn routes_metadata_rows(steps: &[PipelineDslStep], index: usize) -> bool {
-    grouping_column(&steps[index], is_transform_chain).is_some()
+    let prepares = |steps: &[_]| !steps.is_empty() && refused_in_group(steps, false).is_none();
+    grouping_column(&steps[index], prepares).is_some()
         && joins_all_chains(steps.get(index + 1), PipelineDslMergeOutput::Features)
 }
 
@@ -413,10 +578,26 @@ pub(crate) fn group_models_column(steps: &[PipelineDslStep], index: usize) -> Op
     joins_all_chains(steps.get(index + 1), PipelineDslMergeOutput::Predictions).then_some(column)
 }
 
+/// Whether these steps end with the models of groups, which no later step can read.
+pub(crate) fn ends_with_group_models(steps: &[PipelineDslStep]) -> bool {
+    match steps.last() {
+        Some(PipelineDslStep::Merge(_)) => {
+            let branch = steps.len().checked_sub(2);
+            branch.is_some_and(|at| group_models_column(steps, at).is_some())
+        }
+        Some(PipelineDslStep::Sequential(step)) => ends_with_group_models(&step.steps),
+        Some(PipelineDslStep::Branch(step)) => {
+            let mut branches = step.branches.iter();
+            branches.any(|branch| ends_with_group_models(&branch.steps))
+        }
+        _ => false,
+    }
+}
+
 /// The one metadata column whose groups the branches take, one chain for each.
 fn grouping_column(
     step: &PipelineDslStep,
-    is_chain: fn(&[PipelineDslStep]) -> bool,
+    is_chain: impl Fn(&[PipelineDslStep]) -> bool,
 ) -> Option<String> {
     let PipelineDslStep::Branch(step) = step else {
         return None;
@@ -539,11 +720,12 @@ fn is_transform_chain(steps: &[PipelineDslStep]) -> bool {
     !steps.is_empty() && steps.iter().all(is_transform)
 }
 
-/// Transforms of the features or of the target, or none, then one model.
+/// The steps of a group with one model, which is the last step.
 fn is_model_chain(steps: &[PipelineDslStep]) -> bool {
-    use PipelineDslStep::{ConcatTransform, Model, Transform, YTransform};
-    let prepares = |step: &_| matches!(step, Transform(_) | ConcatTransform(_) | YTransform(_));
-    matches!(steps.split_last(), Some((Model(_), before)) if before.iter().all(prepares))
+    let Some((PipelineDslStep::Model(_), before)) = steps.split_last() else {
+        return false;
+    };
+    !before.iter().any(step_has_prediction) && refused_in_group(before, true).is_none()
 }
 
 /// The options of a branch by filter or by tag. Only `by_tag` reads the tag step

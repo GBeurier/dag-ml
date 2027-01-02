@@ -5231,7 +5231,7 @@ fn fan_out_clones_top_level_data_bindings_per_branch() {
 }
 
 #[test]
-fn fan_out_rejects_merge_inside_auto_separation_template() {
+fn fan_out_copies_a_merge_model_of_an_auto_separation_template() {
     let spec: PipelineDslSpec = serde_json::from_str(
         r#"{
   "id": "dsl-fanout-merge-template",
@@ -5256,13 +5256,18 @@ fn fan_out_rejects_merge_inside_auto_separation_template() {
     )
     .unwrap();
     let envelope = fanout_envelope(&[("s1", "A", &[]), ("s2", "B", &[])]);
-    let error = fan_out_data_aware_branches(&spec, &envelope)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("does not support a `merge_model` step"),
-        "{error}"
-    );
+    let expanded = fan_out_data_aware_branches(&spec, &envelope).unwrap();
+    let graph = compile_pipeline_dsl(&expanded).unwrap();
+    graph.validate().unwrap();
+    // Each copy reads the model of its own group.
+    for site in ["A", "B"] {
+        let meta = format!("model:meta__{site}");
+        let read = graph.edges.iter();
+        let read = read.filter(|edge| edge.target.node_id.as_str() == meta);
+        let models = read.map(|edge| edge.source.node_id.to_string());
+        let models = models.filter(|id| id.starts_with("model:"));
+        assert_eq!(models.collect::<Vec<_>>(), [format!("model:a__{site}")]);
+    }
 }
 
 #[test]
@@ -5401,10 +5406,11 @@ fn shared_branch_fixture_preserves_declared_order() {
     assert_eq!(producers, [("z", 1.5), ("a", 1.5)]);
 }
 
+/// A bare name after a branch is a model when a controller says so.
 #[test]
-fn shared_terminal_rechecks_minimal_alias_roles() {
+fn a_shared_step_has_the_role_of_its_controller() {
     let spec = parse_pipeline_dsl_json(
-        br#"[{"branch":{"branches":[{"id":"z","steps":["SNV"]}]}},{"model":"Ridge"}]"#,
+        br#"[{"branch":{"branches":[{"id":"z","steps":["SNV"]}]}},"Learner"]"#,
     )
     .unwrap();
     let mut registry = ControllerRegistry::new();
@@ -5412,14 +5418,17 @@ fn shared_terminal_rechecks_minimal_alias_roles() {
         .register(registry_manifest(
             "controller:host",
             NodeKind::Model,
-            &["SNV"],
+            &["Learner"],
         ))
         .unwrap();
-    let error =
-        compile_pipeline_dsl_with_generation_and_controller_registry(&spec, &registry).unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("controller roles for branch `z`"));
+    let spec = resolve_pipeline_dsl_minimal_aliases(&spec, &registry).unwrap();
+    let PipelineDslStep::Branch(branch) = &spec.steps[0] else {
+        panic!("the branch is the only step");
+    };
+    assert!(matches!(
+        branch.branches[0].steps[..],
+        [PipelineDslStep::Transform(_), PipelineDslStep::Model(_)]
+    ));
 }
 
 #[test]
@@ -5432,24 +5441,14 @@ fn unmerged_branches_never_resume_on_the_original_input() {
         parse_pipeline_dsl_json(&serde_json::to_vec(&recipe).unwrap())
             .and_then(|spec| compile_pipeline_dsl(&spec))
     };
-    let unmerged = "requires a merge after a branch";
-    let features = "unless every branch contains only feature transforms";
-    let generation = "requires named inputs, tuning or generation";
     for (recipe, refusal) in [
-        (json!([branch, "Center", model]), unmerged),
-        (json!([branch, {"y_processing":"Scale"}, model]), unmerged),
-        (json!([branch, {"tuner":"Tuner"}]), unmerged),
         (
             json!([branch, {"model":"Ridge", "id":"model:shared"}]),
-            "cannot reuse one explicit model id",
+            "cannot reuse one explicit id",
         ),
         (
             json!([branch, {"model":"Ridge", "_range_":[1,4,1]}]),
-            generation,
-        ),
-        (
-            json!([branch, {"model":"Ridge", "finetune_params":{"n_trials":1}}]),
-            generation,
+            "each copy would choose for itself",
         ),
         (
             json!([branch, {"model":"Ridge", "params":{"alpha":{"_or_":[1,2]}}}]),
@@ -5460,13 +5459,8 @@ fn unmerged_branches_never_resume_on_the_original_input() {
             "refused at `pipeline[1].params.alpha` key `_range_`",
         ),
         (
-            json!([branch, {"model":"Ridge", "input":"z"}]),
-            "cannot share a model with field `input`",
-        ),
-        (json!([{"branch":[[model],["MSC"]]}, model]), features),
-        (
             json!([{"branch":[["SNV"],["MSC"]],"mode":"separation"}, model]),
-            features,
+            "gives other rows to each of its lists",
         ),
     ] {
         let error = compile(recipe.clone()).unwrap_err().to_string();

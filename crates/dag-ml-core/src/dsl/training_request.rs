@@ -7,7 +7,8 @@
 
 use super::declared_validation::folds_under_a_splitter;
 use super::finetune::{admit_searches, attach, refuse_unsearchable_folds, search_of};
-use super::group_choices::{choose_in_each_group, keep_branch_steps_together, many_variants};
+use super::group_choices::{choose_in_each_group, many_variants, GeneratedBranches};
+use super::shared_steps::SHARED_STEP;
 use super::source_chains::{own_source, SourceChains};
 use super::source_presence::{mark_models_of_sources, sign_presence};
 use super::split_groups::{
@@ -253,16 +254,15 @@ impl DslTrainingRecipe {
     /// Whether a random generator of the recipe has no seed. The request then needs
     /// `generation.entropy`; a host sets it, or a seed, and tells the user.
     pub fn draws_unseeded(&self) -> Result<bool> {
-        Ok(self.template()?.draws_unseeded())
+        Ok(self.template()?.1)
     }
 
     /// The recipe of pipeline `index` of the expansion alone. Its search of parameters
     /// stays: a caller that knows the chosen ones writes them.
     pub fn pipeline(&self, index: usize) -> Result<Self> {
         let recipe = self.clone().with_searched_steps()?;
-        let page = recipe
-            .template()?
-            .page(index, Some(index.saturating_add(1)));
+        let (template, _) = recipe.template()?;
+        let page = template.page(index, Some(index.saturating_add(1)));
         let page = page.map_err(|error| refuse("dsl", "generation", error))?;
         let variant =
             page.variants.into_iter().next().ok_or_else(|| {
@@ -289,24 +289,35 @@ impl DslTrainingRecipe {
         Ok(marks.first().map_or(0, |index| *index as usize))
     }
 
-    fn template(&self) -> Result<OrderedTemplate> {
-        let options = &self.generation;
+    /// The pipelines of the recipe, and whether one of its generators draws without a seed.
+    fn template(&self) -> Result<(OrderedTemplate, bool)> {
         let mut template = self.dsl.clone();
-        keep_branch_steps_together(&mut template)?;
-        OrderedTemplate::compile_recipe(TemplateSpec {
-            profile: options.profile.clone(),
-            template,
-            constraint_key: None,
-            seed: options.seed,
-            entropy: options.entropy.unwrap_or(1),
-        })
-        .map_err(|error| refuse("dsl", "generation", error))
+        let mut branches = GeneratedBranches::new(&self.generation);
+        branches.write(&mut template)?;
+        let template = self.generation.expand(template, 0)?;
+        let unseeded = branches.draws_unseeded || template.draws_unseeded();
+        Ok((template, unseeded))
     }
 
     /// The recipe as the request signs it: a stored recipe belongs to a request
     /// when both values are equal.
     pub fn signed_value(&self) -> Result<serde_json::Value> {
         Ok(whole_numbers(serde_json::to_value(self)?))
+    }
+}
+
+impl DslGenerationOptions {
+    /// The values of the generators in `template`. `draw` keeps the draws of two templates of
+    /// one recipe apart.
+    pub(super) fn expand(&self, template: TemplateValue, draw: u64) -> Result<OrderedTemplate> {
+        OrderedTemplate::compile_recipe(TemplateSpec {
+            profile: self.profile.clone(),
+            template,
+            constraint_key: None,
+            seed: self.seed,
+            entropy: self.entropy.unwrap_or(1).wrapping_add(draw),
+        })
+        .map_err(|error| refuse("dsl", "generation", error))
     }
 }
 
@@ -907,7 +918,7 @@ pub fn compile_training_request_with_places(
         request_id: format!("training:dsl:{suffix}"),
         plan_id: format!("plan:dsl:{suffix}"),
         graph: compiled.graph,
-        campaign,
+        campaign: campaign.into(),
         controller_manifests: manifests,
         data_identities: identities,
         parameter_patches: Vec::new(),
@@ -1177,7 +1188,19 @@ pub(crate) fn whole_numbers(value: serde_json::Value) -> serde_json::Value {
 }
 
 pub(super) fn expand(recipe: &DslTrainingRecipe) -> Result<TemplatePage> {
-    let template = recipe.template()?;
+    let (template, unseeded) = recipe.template()?;
+    if recipe.generation.entropy.is_none() && unseeded {
+        return Err(refuse(
+            "dsl",
+            "generation",
+            "a random generator without a seed needs an explicit entropy",
+        ));
+    }
+    all_variants(&template)
+}
+
+/// Every value of a generator, when there are some and not too many.
+pub(super) fn all_variants(template: &OrderedTemplate) -> Result<TemplatePage> {
     if template.is_empty() {
         return Err(refuse(
             "dsl",
@@ -1195,17 +1218,9 @@ pub(super) fn expand(recipe: &DslTrainingRecipe) -> Result<TemplatePage> {
             ),
         ));
     }
-    let page = template
+    template
         .page(0, None)
-        .map_err(|error| refuse("dsl", "generation", error))?;
-    if recipe.generation.entropy.is_none() && template.draws_unseeded() {
-        return Err(refuse(
-            "dsl",
-            "generation",
-            "a random generator without a seed needs an explicit entropy",
-        ));
-    }
-    Ok(page)
+        .map_err(|error| refuse("dsl", "generation", error))
 }
 
 /// Lower one concrete survivor to the pipeline of each of its final models, with controller
@@ -1323,13 +1338,22 @@ fn lower_survivor(
             ));
         }
     }
-    let mut searched = BTreeSet::new();
+    let mut searched = BTreeMap::new();
     for_each_operator(&mut spec.steps, path, &mut |path, kind, mut step| {
         // A step that runs on each source or view is still written once here.
         for named in tuning.iter().flat_map(|tuning| tuning.space.keys()) {
             let own = !named.starts_with(MODEL_PATH_PREFIX)
                 && searched_parameter(named, &kind, step.metadata.as_deref()).is_some();
-            if own && !searched.insert(named.clone()) {
+            if !own {
+                continue;
+            }
+            // The copies of one step in several branches take the same values.
+            let copied = step
+                .metadata
+                .as_deref()
+                .and_then(|one| one.get(SHARED_STEP));
+            let first = searched.insert(named.clone(), copied.cloned());
+            if first.is_some_and(|first| first.is_none() || first.as_ref() != copied) {
                 let detail =
                     format!("two steps have the name in `{named}`; give each step its own `name`");
                 return Err(refuse("tuning.space", named, detail));
@@ -1377,32 +1401,15 @@ fn lower_survivor(
         }
         Ok(())
     })?;
-    let mut has_group_models = false;
-    if let Some((column, merge, prefix_is_plain)) = group_models_mut(&mut spec.steps) {
-        has_group_models = true;
-        let refusals = [
-            (
-                tuning.is_some(),
-                "the models of the groups have no common search; write `finetune_params` in the model",
-            ),
-            (
-                !prefix_is_plain,
-                "a recipe with one model for each group has no other model before its branch",
-            ),
-        ];
-        if let Some((_, detail)) = refusals.into_iter().find(|(refused, _)| *refused) {
-            return Err(unsupported(path, &column, detail));
-        }
-        let key = GROUP_MODELS_METADATA_KEY;
-        let partition = serde_json::json!("final_and_test");
-        let partition = ("refit_prediction_partition".into(), partition);
-        let marks = [partition, (key.into(), column.into())];
-        merge.metadata.extend(marks);
+    if let Some(column) = mark_group_models(&mut spec.steps).filter(|_| tuning.is_some()) {
+        let detail =
+            "the models of the groups have no common search; write `finetune_params` in the model";
+        return Err(unsupported(path, &column, detail));
     }
     let mut stack = StackLowering::new(data, metric, spec.inner_cv.is_some());
     stack.lower(&mut spec.steps, path, false)?;
     notices.extend(stack.notices());
-    let finals = stack.finals().filter(|_| !has_group_models);
+    let finals = stack.finals();
     refuse_unsupported_steps(&spec.steps, path)?;
     refuse_other_groups(&spec.steps, data, path)?;
     attach(&finetune, &mut spec, path)?;
@@ -1809,10 +1816,10 @@ fn refuse_unsupported_steps(steps: &[PipelineDslStep], path: &str) -> Result<()>
                 let admitted = step.mode == PipelineDslBranchMode::Duplication
                     || routes_marked_rows(steps, index)
                     || routes_metadata_rows(steps, index)
-                    || (index + 2 == steps.len() && group_models_column(steps, index).is_some());
+                    || group_models_column(steps, index).is_some();
                 (!admitted).then_some((
                     "mode",
-                    "only duplication branches read the single bound feature set, or a by_tag branch between its tag step and a concat merge, with one chain of transforms for the tag `kept` then one for `flagged`, or a by_metadata branch before a concat merge, with one chain of transforms for each group of one column, or with one model at the end of each chain and the merge as the last step",
+                    "only duplication branches read the single bound feature set, or a by_tag branch between its tag step and a concat merge, with one chain of transforms for the tag `kept` then one for `flagged`, or a by_metadata branch before a concat merge, with one chain of transforms for each group of one column, or with one model at the end of each chain",
                 ))
             }
             PipelineDslStep::Sequential(step) => {
@@ -1825,6 +1832,10 @@ fn refuse_unsupported_steps(steps: &[PipelineDslStep], path: &str) -> Result<()>
                 }
                 (!step.variants.is_empty() || !step.param_generators.is_empty())
                     .then_some(("variants", sweep))
+            }
+            PipelineDslStep::Merge(step) if step.output_as == PipelineDslMergeOutput::Sources => {
+                let detail = "after a merge, the next step reads the columns of the branches side by side; leave `output_as: \"sources\"` out, or write the steps of each branch in its list";
+                Some(("output_as", detail))
             }
             PipelineDslStep::Merge(step) => (!step.variants.is_empty()
                 || !step.param_generators.is_empty())
@@ -1853,6 +1864,14 @@ fn refuse_unsupported_steps(steps: &[PipelineDslStep], path: &str) -> Result<()>
         };
         if let Some((key, detail)) = refused {
             return Err(unsupported(&path, key, detail));
+        }
+        // Another branch by metadata holds the next models of the groups.
+        let after = steps.get(index + 1);
+        let goes_on = matches!(step, PipelineDslStep::Merge(_))
+            && group_models_column(steps, index + 1).is_some();
+        if after.is_some() && !goes_on && ends_with_group_models(&steps[..=index]) {
+            let detail = "the models of the groups end the recipe: no step can follow them";
+            return Err(unsupported(&path, "by_metadata", detail));
         }
     }
     Ok(())
@@ -1973,26 +1992,34 @@ fn for_each_residual(
     Ok(())
 }
 
-/// The column and the merge of the models of the groups that end the steps, and
-/// whether no other model precedes their branch.
-fn group_models_mut(
-    steps: &mut [PipelineDslStep],
-) -> Option<(String, &mut PipelineDslMergeStep, bool)> {
-    let column = steps.len().checked_sub(2);
-    let column = column.and_then(|index| group_models_column(steps, index));
-    let has_model = |steps: &[PipelineDslStep]| steps.iter().any(step_has_prediction);
-    let (last, prefix) = steps.split_last_mut()?;
-    match last {
-        PipelineDslStep::Merge(merge) => {
-            let (_, prefix) = prefix.split_last()?;
-            Some((column?, merge, !has_model(prefix)))
+/// Mark the joins of the models of groups. Returns the metadata column of one of them.
+fn mark_group_models(steps: &mut [PipelineDslStep]) -> Option<String> {
+    let mut found = None;
+    for index in 0..steps.len() {
+        let column = group_models_column(steps, index);
+        if let (Some(column), Some(PipelineDslStep::Merge(merge))) =
+            (&column, steps.get_mut(index + 1))
+        {
+            let partition = serde_json::json!("final_and_test");
+            let partition = ("refit_prediction_partition".into(), partition);
+            let marks = [
+                partition,
+                (GROUP_MODELS_METADATA_KEY.into(), column.as_str().into()),
+            ];
+            merge.metadata.extend(marks);
         }
-        PipelineDslStep::Sequential(step) => {
-            let (column, merge, plain) = group_models_mut(&mut step.steps)?;
-            Some((column, merge, plain && !has_model(prefix)))
-        }
-        _ => None,
+        let inner = match &mut steps[index] {
+            PipelineDslStep::Sequential(step) => mark_group_models(&mut step.steps),
+            PipelineDslStep::Branch(step) => {
+                let branches = step.branches.iter_mut();
+                let marked = branches.map(|branch| mark_group_models(&mut branch.steps));
+                marked.fold(None, Option::or)
+            }
+            _ => None,
+        };
+        found = found.or(column).or(inner);
     }
+    found
 }
 
 fn prepares_only(steps: &[PipelineDslStep]) -> bool {
@@ -2294,7 +2321,7 @@ fn split_invocation(
         controller_id: None,
         leakage_policy: policy.clone(),
         params: BTreeMap::from([("kind".to_string(), serde_json::json!("precomputed"))]),
-        fold_set: Some(fold_set),
+        fold_set: Some(fold_set.into()),
         split_record: None,
         refit_scope: data.refit_scope,
     })

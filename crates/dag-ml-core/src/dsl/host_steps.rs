@@ -193,7 +193,12 @@ fn transfer_step(steps: &[serde_json::Value]) -> Result<Option<(usize, DslTransf
             format!("it compares its candidates after plain steps only; write it before {step}");
         refuse(detail)
     })?;
-    let options = options.clone();
+    // `true` takes every default, and a text is the name of a preset.
+    let options = match options {
+        serde_json::Value::Bool(true) => serde_json::json!({}),
+        serde_json::Value::String(preset) => serde_json::json!({ "preset": preset }),
+        options => options.clone(),
+    };
     Ok(Some((place, DslTransferStep { options, views })))
 }
 

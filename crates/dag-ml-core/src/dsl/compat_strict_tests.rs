@@ -150,6 +150,11 @@ fn a_key_beside_a_model_is_a_parameter_of_the_model() {
             json!({"model": "Ridge", "force_layout": "2d"}),
             json!({"force_layout": "2d"}),
         ),
+        // The host of a network reads the layout.
+        (
+            json!({"model": "Ridge", "force_layout": "3d_transpose"}),
+            json!({"force_layout": "3d_transpose"}),
+        ),
         // The number that takes the place of a missing value. It is no parameter of the model.
         (
             json!({"model": "Ridge", "na_policy": "replace", "fill_value": 7}),
@@ -159,6 +164,7 @@ fn a_key_beside_a_model_is_a_parameter_of_the_model() {
             json!({"model": "Ridge", "na_policy": "replace"}),
             json!({"fill_missing_v1": 0.0}),
         ),
+        (json!({"model": "Ridge", "na_policy": "ignore"}), json!({})),
         (
             json!({"model": "Ridge", "fit_inputs": {"sample_weight": "weight"}}),
             json!({"fit_inputs": {"sample_weight": "weight"}}),
@@ -215,11 +221,11 @@ fn refuses_an_operator_or_a_refit_that_would_be_lost() {
             "refit_params",
         ),
         (
-            json!({"model": "PLSRegression", "force_layout": "3d"}),
+            json!({"preprocessing": "PCA", "force_layout": "3d"}),
             "force_layout",
         ),
         (
-            json!({"preprocessing": "SNV", "na_policy": "ignore"}),
+            json!({"preprocessing": "SNV", "na_policy": "remove_sample"}),
             "na_policy",
         ),
         (
@@ -227,7 +233,7 @@ fn refuses_an_operator_or_a_refit_that_would_be_lost() {
             "fill_value",
         ),
         (
-            json!({"tag": "YOutlierFilter", "na_policy": "replace"}),
+            json!({"tag": "YOutlierFilter", "na_policy": "ignore"}),
             "na_policy",
         ),
     ] {
@@ -569,6 +575,8 @@ fn an_option_beside_split_is_no_parameter_of_the_splitter() {
             "`n_splits` is also beside it",
         ),
         (json!({"split_params": 4}), "takes an object"),
+        (json!({"aggregation": "median"}), "write `group_features`"),
+        (json!({"y_aggregation": "first"}), "write `group_target`"),
     ] {
         let error = split(option).unwrap_err().to_string();
         assert!(error.contains(detail), "{error}");
@@ -597,6 +605,96 @@ fn a_step_keeps_its_variation_scope() {
     assert_eq!(node(json!({})).unwrap(), None);
     let error = node(json!({"variation_scope": "fold"})).unwrap_err();
     assert!(error.to_string().contains("must be `sample` or `batch`"));
+}
+
+#[test]
+fn an_augmenter_has_the_scope_beside_it() {
+    use VariationScope::{Batch, Sample};
+    let step = |augmenters: serde_json::Value| {
+        let step = json!({"transformers": augmenters, "variation_scope": "sample"});
+        let spec = parse(json!([{"sample_augmentation": step}, {"model": "Ridge"}]))?;
+        let PipelineDslStep::SampleAugmentation(step) = &spec.steps[0] else {
+            panic!("an augmentation")
+        };
+        assert_eq!(step.operator, json!("toy:gain"));
+        Ok::<_, DagMlError>(SampleAugmentation::of(&step.params)?.unwrap())
+    };
+    let gain = json!({"transformer": "toy:gain", "variation_scope": "batch"});
+    let own = step(json!([gain, "toy:noise"])).unwrap();
+    assert_eq!([own.scope(0), own.scope(1)], [Some(Batch), Some(Sample)]);
+    assert_eq!(own.augmenters[0].operator, json!("toy:noise"));
+    // Without a scope, it is the plain form.
+    let plain = step(json!(["toy:gain", "toy:noise"])).unwrap();
+    assert_eq!(
+        step(json!([{"transformer": "toy:gain"}, "toy:noise"])).unwrap(),
+        plain
+    );
+    assert!(!json!(plain).as_object().unwrap().contains_key("own_scopes"));
+
+    let twice = json!({"class": "toy:gain", "params": {"variation_scope": "sample"}});
+    for (augmenter, reason) in [
+        (
+            json!({"transformer": twice, "variation_scope": "batch"}),
+            "two values of",
+        ),
+        (
+            json!({"transformer": "toy:gain", "variation_scope": "fold"}),
+            "`sample` or `batch`",
+        ),
+        (
+            json!({"transformer": "toy:gain", "scope": "batch"}),
+            "scope",
+        ),
+    ] {
+        let error = step(json!([augmenter])).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+/// A choice of a generator can leave a step without an operator.
+#[test]
+fn a_step_with_null_does_nothing() {
+    let steps = |recipe| canonical(recipe)["steps"].clone();
+    let model = json!({"model": "Ridge"});
+    for key in [
+        "preprocessing",
+        "y_processing",
+        "feature_augmentation",
+        "concat_transform",
+        "exclude",
+        "sample_augmentation",
+    ] {
+        assert_eq!(steps(json!([{key: null}, model])), steps(json!([model])));
+    }
+    // The step between a branch and its merge is not there.
+    let branch = json!({"branch": [["SNV"], ["MSC"]]});
+    let merge = json!({"merge": "features"});
+    assert_eq!(
+        steps(json!([branch, {"y_processing": null}, merge, model])),
+        steps(json!([branch, merge, model]))
+    );
+    assert_eq!(
+        steps(json!([{"y_processing": [null, "Scaler"]}, model])),
+        steps(json!([{"y_processing": ["Scaler"]}, model]))
+    );
+}
+
+#[test]
+fn a_target_step_reads_its_params() {
+    let node = |step: serde_json::Value| {
+        let compiled = compile(json!([step, {"model": "Ridge"}]));
+        let mut nodes = compiled.graph.nodes.into_iter();
+        nodes
+            .find(|node| node.kind == NodeKind::YTransform)
+            .unwrap()
+    };
+    let params = json!({"method": "box-cox"});
+    for step in [
+        json!({"y_processing": "Power", "y_processing_params": params}),
+        json!({"y_processing": "Power", "params": params}),
+    ] {
+        assert_eq!(json!(node(step).params), params);
+    }
 }
 
 #[test]
@@ -1058,6 +1156,54 @@ fn a_prediction_merge_keeps_its_selection() {
     let selector = &node_named(&named.graph, "Lasso").metadata["selectors"][0];
     assert_eq!(selector["select"], json!({"models": [ridge]}));
     assert_eq!(selector["metadata"], json!({"prediction_output": "proba"}));
+    // One set of options for every branch, or for those of a list.
+    let merged = |merge: serde_json::Value| compile(stack(json!({ "merge": merge })));
+    for (short, long) in [
+        (
+            json!({"predictions": "all", "proba": true}),
+            json!([{"proba": true}]),
+        ),
+        (
+            json!({"predictions": [1, 0], "proba": true}),
+            json!([{"branch": 1, "proba": true}, {"branch": 0, "proba": true}]),
+        ),
+        (
+            json!({"predictions": {"branches": [1], "proba": true}}),
+            json!([{"branch": 1, "proba": true}]),
+        ),
+        (
+            json!({"predictions": {"models": ["Ridge"]}, "proba": true}),
+            json!([{"select": ["Ridge"], "proba": true}]),
+        ),
+        (json!({"predictions": {"branches": "all"}}), json!("all")),
+    ] {
+        assert_eq!(merged(short), merged(json!({ "predictions": long })));
+    }
+    for (merge, key) in [
+        (json!({"features": "all", "proba": true}), "proba"),
+        (json!({"mode": "mean", "proba": true}), "proba"),
+    ] {
+        let path = "pipeline[1].merge";
+        let reason = CompatDslRefusalReason::UnconsumedKey;
+        assert_refused(stack(json!({ "merge": merge })), path, key, reason);
+    }
+    for (merge, reason) in [
+        (
+            json!({"predictions": [{"branch": 0}], "proba": true}),
+            "in the entries",
+        ),
+        (
+            json!({"predictions": {"proba": true}, "proba": true}),
+            "write it once",
+        ),
+        (
+            json!({"predictions": {"branches": [0], "models": ["Ridge"]}}),
+            "for each branch",
+        ),
+    ] {
+        let error = parse(stack(json!({ "merge": merge }))).unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+    }
     // A missing prediction is an error for every value of `on_missing`, as in version 0.12.1.
     assert_eq!(
         compile(stack(
@@ -1693,9 +1839,9 @@ fn model_paths(recipe: serde_json::Value) -> Vec<String> {
     paths
 }
 
-/// The model is copied into each branch, whatever the steps in it, unless one is a model.
+/// The model is copied into each branch, whatever the steps in it.
 #[test]
-fn a_shared_model_follows_any_steps_without_a_model() {
+fn a_shared_model_follows_any_steps() {
     let ridge = json!({"model": "Ridge"});
     let target = json!({"y_processing": "Scale"});
     for steps in [
@@ -1703,6 +1849,7 @@ fn a_shared_model_follows_any_steps_without_a_model() {
         json!([{"exclude": "Outliers"}, "SNV"]),
         json!([{"concat_transform": ["PCA", "SG"]}]),
         json!([{"branch": [["PCA"], ["SG"]]}, {"merge": "features"}]),
+        json!(["SNV", {"model": "PLS"}]),
     ] {
         let mut own = steps.clone();
         own.as_array_mut().unwrap().push(ridge.clone());
@@ -1716,9 +1863,6 @@ fn a_shared_model_follows_any_steps_without_a_model() {
         };
         assert_eq!(kinds(shared), kinds(written));
     }
-    let error = parse(json!([{"branch": [["SNV", ridge], ["MSC"]]}, ridge]));
-    let error = error.unwrap_err().to_string();
-    assert!(error.contains("only feature transforms"), "{error}");
 }
 
 /// Version 0.12.1 ignored the first step: it fitted `Ridge` on the raw input. The expected fits
@@ -1775,7 +1919,7 @@ fn consecutive_branch_steps_are_nested() {
     ]))
     .unwrap_err()
     .to_string();
-    assert!(error.contains("only feature transforms"), "{error}");
+    assert!(error.contains("each copy would choose"), "{error}");
 }
 
 /// Each branch of a list can have a name, as those of an object.
@@ -1894,6 +2038,13 @@ fn concat_transform_reads_its_long_form_and_a_single_operator() {
         (json!({"operations": [snv, msc]}), 2),
         (json!({"left": snv, "right": msc}), 2),
         (snv.clone(), 1),
+        (json!({"operations": [snv, msc], "name": "block"}), 2),
+        // One that stands in another gives its columns there.
+        (json!([snv, {"concat_transform": [msc, snv]}]), 3),
+        (
+            json!([{"concat_transform": {"operations": [msc, {"concat_transform": [snv, snv]}]}}]),
+            3,
+        ),
     ] {
         let spec = parse(json!([{"concat_transform": value}, {"model": "Ridge"}])).unwrap();
         let PipelineDslStep::ConcatTransform(step) = &spec.steps[0] else {
@@ -1901,6 +2052,31 @@ fn concat_transform_reads_its_long_form_and_a_single_operator() {
         };
         assert_eq!(step.branches.len(), views, "{value}");
         assert!(step.branches.iter().all(|branch| branch.steps.len() == 1));
+    }
+    let named = |step| {
+        let spec = parse(json!([step, {"model": "Ridge"}])).unwrap();
+        let PipelineDslStep::ConcatTransform(step) = &spec.steps[0] else {
+            panic!("{:?}", spec.steps[0]);
+        };
+        step.metadata["dsl_name"].clone()
+    };
+    let long = json!({"concat_transform": {"operations": [snv, msc], "name": "block"}});
+    assert_eq!(named(long), json!("block"));
+    let beside = json!({"concat_transform": [snv, msc], "name": "block"});
+    assert_eq!(named(beside), json!("block"));
+    for (value, reason) in [
+        (
+            json!({"operations": [snv], "source_processing": "raw"}),
+            "feature_augmentation",
+        ),
+        (
+            json!([[snv, {"concat_transform": [msc]}]]),
+            "or is one `concat_transform`",
+        ),
+    ] {
+        let recipe = json!([{"concat_transform": value}, {"model": "Ridge"}]);
+        let error = parse(recipe).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
     }
     let unread = json!({"operations": [snv, msc], "operation": 1});
     let recipe = json!([{"concat_transform": unread}, {"model": "Ridge"}]);

@@ -31,6 +31,39 @@ pub fn variant_changes(first: &Value, other: &Value) -> Vec<String> {
     found
 }
 
+/// A name for a branch with these steps: the one of each of the first three, with its parameters.
+pub(super) fn steps_name(step: &Value) -> Option<String> {
+    let fields = match step {
+        Value::Null => return None,
+        Value::Array(steps) => {
+            let names = steps.iter().filter_map(steps_name).take(3);
+            let names = names.collect::<Vec<_>>();
+            return (!names.is_empty()).then(|| names.join("_"));
+        }
+        Value::Object(fields) => fields,
+        step => return operator(step).map(|name| short(name).into()),
+    };
+    if let Some(name) = fields.get("name").and_then(Value::as_str) {
+        return Some(name.into());
+    }
+    if let Some(inner) = fields.get("model").or(fields.get("preprocessing")) {
+        return steps_name(inner);
+    }
+    let Some(name) = operator(step) else {
+        return fields.keys().next().cloned();
+    };
+    let mut own = Map::new();
+    params(step, &mut own);
+    let plain = own.into_iter();
+    let plain =
+        plain.filter(|(_, value)| !(value.is_null() || value.is_array() || value.is_object()));
+    let plain = plain.take(3).collect::<Map<_, _>>();
+    Some(match plain.is_empty() {
+        true => short(name).into(),
+        false => format!("{}({})", short(name), named_values(&plain)),
+    })
+}
+
 /// The name of the operator of a step. None for a step of the language, such as a branch.
 fn operator(step: &Value) -> Option<&str> {
     match step {

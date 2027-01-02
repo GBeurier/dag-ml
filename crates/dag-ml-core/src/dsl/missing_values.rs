@@ -28,22 +28,23 @@ pub(super) fn read_missing_values(
         let reason = CompatDslRefusalReason::UnconsumedKey;
         Err(compat_refusal(path, key, reason, detail))
     };
-    let Some(value) = given(policy) else {
+    if given(policy).is_some() && !["preprocessing", "model"].contains(&keyword) {
+        let detail = "only a `preprocessing` or a `model` step replaces its missing values";
+        return refuse(policy, detail.into());
+    }
+    // `ignore` says what an operator does without the option.
+    let Some(value) = given(policy).filter(|value| *value != "ignore") else {
         if given(fill).is_some() {
             let effect = "it has no effect without `na_policy: replace`";
             emit_compat_dsl_warning(path, fill, effect);
         }
         return Ok(());
     };
-    if !["preprocessing", "model"].contains(&keyword) {
-        let detail = "only a `preprocessing` or a `model` step replaces its missing values";
-        return refuse(policy, detail.into());
-    }
     if value != "replace" {
         let detail = format!(
             "write `replace`, which puts `fill_value` in the place of each missing value, not \
-             {value}; without the option, an operator that reads missing values receives them, \
-             and the others refuse them"
+             {value}; with `ignore`, or without the option, an operator that reads missing values \
+             receives them, and the others refuse them"
         );
         return refuse(policy, detail);
     }

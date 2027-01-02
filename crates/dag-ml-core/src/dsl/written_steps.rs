@@ -60,7 +60,10 @@ pub(super) fn text_without_names(spec: &PipelineDslSpec) -> Result<String> {
 }
 
 /// Visit the id and the metadata of each node of these steps, in written order.
-fn for_each_node(steps: &mut [PipelineDslStep], visit: &mut dyn FnMut(&mut NodeId, &mut Metadata)) {
+pub(super) fn for_each_node(
+    steps: &mut [PipelineDslStep],
+    visit: &mut dyn FnMut(&mut NodeId, &mut Metadata),
+) {
     for step in steps {
         match step {
             PipelineDslStep::Transform(step)

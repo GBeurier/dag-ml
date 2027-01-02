@@ -88,6 +88,14 @@ pub(super) fn take_split_options(
         }
         Some(_) => return Err(refuse(path, "split_params", "the option takes an object")),
     }
+    // The words of nirs4all 1.10 for the values of a group.
+    let words = ["aggregation", "y_aggregation"].into_iter();
+    for (word, option) in words.zip(GROUP_VALUE_KEYS) {
+        let value = params.get(word).cloned();
+        if value.is_some_and(|value| serde_json::from_value::<GroupValue>(value).is_ok()) {
+            return Err(refuse(path, word, format!("write `{option}`")));
+        }
+    }
     match params.remove(IGNORE_REPETITION) {
         None | Some(serde_json::Value::Null | serde_json::Value::Bool(false)) => Ok(()),
         Some(serde_json::Value::Bool(true)) => {

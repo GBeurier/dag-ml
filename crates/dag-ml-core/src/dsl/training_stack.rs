@@ -18,6 +18,7 @@ use crate::runtime::{
     STACKING_REFIT_OOF_METADATA_KEY as REFIT_RULE, STACKING_REFIT_OUTER_OR_INNER_V1,
     STACKING_REFIT_PARTITIONED_INNER_V1, TEST_AGGREGATION, TEST_METRIC,
 };
+use crate::training::GROUP_MODELS_METADATA_KEY;
 use crate::ValidationOperand;
 
 /// The campaign metadata with the class of each training sample.
@@ -82,8 +83,8 @@ pub(super) struct StackLowering<'a> {
     models: Vec<StackModel<'a>>,
     /// The first step that no stack can follow or be in.
     refused: Option<DagMlError>,
-    /// The mean of the branches, which ends the recipe.
-    mean: Option<NodeId>,
+    /// The mean of the branches, or the joins of the models of groups: each one ends a pipeline.
+    joins: Vec<NodeId>,
     /// The merges whose predictions are the features of the next steps.
     tables: Vec<NodeId>,
     /// The one of them that the current step reads.
@@ -109,7 +110,7 @@ impl<'a> StackLowering<'a> {
             has_inner_cv,
             models: Vec::new(),
             refused: None,
-            mean: None,
+            joins: Vec::new(),
             tables: Vec::new(),
             table: None,
             sources: BTreeMap::new(),
@@ -192,6 +193,7 @@ impl<'a> StackLowering<'a> {
                         models_in_each &= !branch.steps.iter().any(is_stack);
                         let before = std::mem::take(&mut self.models);
                         let (table, tables) = (self.table.clone(), self.tables.len());
+                        let joins = self.joins.len();
                         self.lower(&mut branch.steps, &path, true)?;
                         self.table = table;
                         models_in_each &= self.tables.len() == tables;
@@ -201,7 +203,7 @@ impl<'a> StackLowering<'a> {
                             let key = "retain_model_predictions".to_string();
                             branch.metadata.insert(key, true.into());
                         }
-                        if count == 0 {
+                        if count == 0 && self.joins.len() == joins {
                             modelless.get_or_insert_with(|| branch.id.clone());
                         }
                         for model in &mut self.models {
@@ -267,10 +269,22 @@ impl<'a> StackLowering<'a> {
                             }
                         }
                         self.sources.insert(step.id.clone(), sources);
-                        self.mean = Some(step.id.clone());
+                        self.joins.push(step.id.clone());
                         return Ok(());
                     };
                     return Err(unsupported(&path, "merge", refused));
+                }
+                PipelineDslStep::Merge(step)
+                    if step.metadata.contains_key(GROUP_MODELS_METADATA_KEY) =>
+                {
+                    let own = self.models[before_branch..].iter_mut();
+                    let own = own.filter_map(|model| {
+                        let read = std::mem::replace(&mut model.read, true);
+                        (!read).then(|| model.id.clone())
+                    });
+                    self.sources.insert(step.id.clone(), own.collect());
+                    self.joins.push(step.id.clone());
+                    None
                 }
                 PipelineDslStep::Merge(step) if !step.metadata.contains_key(EXECUTION) => {
                     let mode = step.merge_mode.as_str();
@@ -348,14 +362,14 @@ impl<'a> StackLowering<'a> {
             return None;
         }
         let models = self.models.iter().map(|model| &model.id);
-        let models = models.chain(&self.tables).chain(&self.mean);
+        let models = models.chain(&self.tables).chain(&self.joins);
         let left_out = self.all_left_out();
         let trained = models.filter(|id| !left_out.contains_key(id));
         let read = |id: &NodeId| self.sources.get(id).cloned().unwrap_or_default();
         let trained = trained.map(|id| (id.clone(), read(id))).collect();
         Some((
             trained,
-            (self.unread().map(|model| &model.id).chain(&self.mean))
+            (self.unread().map(|model| &model.id).chain(&self.joins))
                 .cloned()
                 .collect(),
         ))

@@ -57,6 +57,7 @@ mod listed_folds;
 mod missing_values;
 mod named_operators;
 mod refit_params;
+mod shared_steps;
 mod source_chains;
 mod source_presence;
 mod split_groups;

@@ -1,6 +1,7 @@
 //! nirs4all-compat lowering: the `CompatDslLowerer` that turns nirs4all JSON
 //! pipelines into a canonical [`PipelineDslSpec`].
 
+use super::shared_steps::{share_steps, with_outer_merges};
 use super::training_params::read_fit_options;
 use super::written_steps::mark_written;
 use super::*;
@@ -169,8 +170,11 @@ impl CompatDslLowerer {
         values: &[serde_json::Value],
         path: &str,
     ) -> Result<Vec<PipelineDslStep>> {
-        let mut canonical_values = values.to_vec();
+        let mut canonical_values = with_outer_merges(values);
         for (index, value) in canonical_values.iter_mut().enumerate() {
+            if is_no_step(value) {
+                *value = serde_json::Value::Null;
+            }
             if let Some(branch) = value.get_mut("branch") {
                 if let Some(branches) =
                     generated_branches(branch, &format!("{path}[{index}].branch"))?
@@ -199,10 +203,10 @@ impl CompatDslLowerer {
                 index += 1;
                 continue;
             }
-            if values[index].get("merge").is_some() {
-                // The models between a branch and its merge run in every branch.
-                Self::share_branch_continuation(&mut lowered, &origins, values, path)?;
-                origins.truncate(lowered.len());
+            let value = &values[index];
+            if value.get("merge").is_some() || value.get("merge_sources").is_some() {
+                // The steps between a branch and its merge run in every branch.
+                share_steps(&mut lowered, &mut origins, values, path, Some(value))?;
             }
             let (mut steps, consumed) = self.lower_value_at(values, index, path, &lowered)?;
             if let (Some(lists), [PipelineDslStep::Branch(branch)]) =
@@ -238,7 +242,7 @@ impl CompatDslLowerer {
         }
         // Only shorthand has an implicit continuation. Resolve attachments and
         // explicit joins first so a generator cannot lose its search semantics.
-        Self::share_branch_continuation(&mut lowered, &origins, values, path)?;
+        share_steps(&mut lowered, &mut origins, values, path, None)?;
         Ok(lowered)
     }
 
@@ -286,152 +290,6 @@ impl CompatDslLowerer {
             }
         }
         Ok((self.lower_value_as_steps(value, &current_path)?, 1))
-    }
-
-    /// The models and charts at the end of `lowered` that follow an open branch run inside every branch.
-    fn share_branch_continuation(
-        lowered: &mut Vec<PipelineDslStep>,
-        origins: &[usize],
-        values: &[serde_json::Value],
-        path: &str,
-    ) -> Result<()> {
-        let Some(position) = lowered
-            .iter()
-            .rposition(|step| matches!(step, PipelineDslStep::Branch(_)))
-        else {
-            return Ok(());
-        };
-        let shorthand = values[origins[position]].get("branch").is_some()
-            && origins[position + 1..]
-                .iter()
-                .all(|index| values[*index].get("kind").is_none());
-        let tail = &lowered[position + 1..];
-        if !shorthand
-            || !tail
-                .iter()
-                .any(|step| matches!(step, PipelineDslStep::Model(_)))
-            || !tail
-                .iter()
-                .all(|step| matches!(step, PipelineDslStep::Model(_) | PipelineDslStep::Chart(_)))
-        {
-            return Ok(());
-        }
-        let tail = lowered.split_off(position + 1);
-        let Some(PipelineDslStep::Branch(branch)) = lowered.last_mut() else {
-            unreachable!("the branch position was found above");
-        };
-        for (step, index) in tail.iter().zip(&origins[position + 1..]) {
-            Self::share_branch_step(branch, step, &values[*index], &format!("{path}[{index}]"))?;
-        }
-        Ok(())
-    }
-
-    /// Emit ordinary branch-local models so fit, lineage and replay use the
-    /// same topology as an explicitly written pipeline.
-    fn share_branch_step(
-        branch: &mut PipelineDslBranchStep,
-        step: &PipelineDslStep,
-        tail: &serde_json::Value,
-        path: &str,
-    ) -> Result<()> {
-        let (PipelineDslStep::Model(model) | PipelineDslStep::Chart(model)) = step else {
-            unreachable!("only models and charts continue a branch");
-        };
-        let explicit_id = tail.get("id").is_some();
-        let by_source = branch.mode == PipelineDslBranchMode::BySource;
-        if !(by_source || branch.mode == PipelineDslBranchMode::Duplication)
-            || branch.selector.is_some()
-            || branch.branches.iter().any(|body| {
-                // A plain branch without steps gives the features as they enter the branches.
-                (body.selector.is_some() && !by_source)
-                    || (by_source && body.steps.is_empty())
-                    || !gives_features(&body.steps)
-            })
-        {
-            return Err(DagMlError::GraphValidation(format!(
-                "{path} requires a merge or a terminal model inside each branch unless every branch contains only feature transforms"
-            )));
-        }
-        if branch.branches.len() > 1 && explicit_id {
-            return Err(DagMlError::GraphValidation(format!(
-                "{path} cannot reuse one explicit model id across multiple branches"
-            )));
-        }
-        if model.model_input.is_some()
-            || model.tuning.is_some()
-            || model.inner_cv.is_some()
-            || !model.param_generators.is_empty()
-            || !model.variants.is_empty()
-        {
-            return Err(DagMlError::GraphValidation(format!(
-                "{path} requires named inputs, tuning or generation to be declared inside each branch"
-            )));
-        }
-        // A shorthand continuation must be a plain, fully represented operator.
-        // Parameter dictionaries can carry estimator settings, but an embedded
-        // sweep cannot become an unexpanded value passed to each estimator.
-        if let Some(fields) = tail.as_object() {
-            if let Some(key) = fields.keys().find(|key| {
-                !matches!(
-                    key.as_str(),
-                    "model"
-                        | "chart"
-                        | "class"
-                        | "function"
-                        | "ref"
-                        | "type"
-                        | "id"
-                        | "name"
-                        | "params"
-                        | "model_params"
-                        | "train_params"
-                        | "seed_label"
-                        | "shape"
-                        | "representation"
-                        | "metadata"
-                        | "policy"
-                )
-            }) {
-                return Err(DagMlError::GraphValidation(format!(
-                    "{path} cannot share a model with field `{key}` across branches"
-                )));
-            }
-        }
-        for (parameter, value) in &model.params {
-            if value.as_object().is_some_and(|object| {
-                object.keys().any(|key| {
-                    matches!(
-                        key.as_str(),
-                        "_or_"
-                            | "_range_"
-                            | "_log_range_"
-                            | "_grid_"
-                            | "_zip_"
-                            | "_sample_"
-                            | "_chain_"
-                            | "_cartesian_"
-                    )
-                })
-            }) {
-                return Err(DagMlError::GraphValidation(format!(
-                    "{path} parameter `{parameter}` requires explicit generation inside each branch"
-                )));
-            }
-        }
-        for body in &mut branch.branches {
-            let mut local = model.clone();
-            if !explicit_id {
-                local.id = NodeId::new(format!("{}.{}", model.id, body.id))?;
-            }
-            local
-                .metadata
-                .insert("dsl_shared_model_path".into(), path.into());
-            body.steps.push(match step {
-                PipelineDslStep::Chart(_) => PipelineDslStep::Chart(local),
-                _ => PipelineDslStep::Model(local),
-            });
-        }
-        Ok(())
     }
 
     pub(super) fn consume_side_effect_step(
@@ -498,7 +356,7 @@ impl CompatDslLowerer {
         path: &str,
     ) -> Result<Vec<PipelineDslStep>> {
         match value {
-            serde_json::Value::Null => Ok(Vec::new()),
+            value if is_no_step(value) => Ok(Vec::new()),
             serde_json::Value::Array(children) => {
                 let steps = self.lower_steps(children, path)?;
                 // Null choices of `_cartesian_` can leave no step.
@@ -706,6 +564,7 @@ impl CompatDslLowerer {
                         &[
                             "concat_transform",
                             "id",
+                            "name",
                             "metadata",
                             "seed_label",
                             "representation",
@@ -1018,7 +877,7 @@ impl CompatDslLowerer {
                     return Ok(None);
                 }
                 if !steps.is_empty() {
-                    Self::share_branch_continuation(&mut steps, &origins, values, path)?;
+                    share_steps(&mut steps, &mut origins, values, path, None)?;
                     stages.push(single_stage(
                         format!("stage{}", stages.len()),
                         "prefix",
@@ -1042,7 +901,7 @@ impl CompatDslLowerer {
             return Ok(None);
         }
         if !steps.is_empty() {
-            Self::share_branch_continuation(&mut steps, &origins, values, path)?;
+            share_steps(&mut steps, &mut origins, values, path, None)?;
             stages.push(single_stage(
                 format!("stage{}", stages.len()),
                 "then",
@@ -1086,11 +945,15 @@ impl CompatDslLowerer {
                 if let Some(name) = branch_object.keys().find(|name| {
                     is_reserved_branch_name(name) && !keeps_or_as_branch(branch_object)
                 }) {
+                    let detail = match name.starts_with('_') {
+                        true => format!("a name that starts with `_` is a word of a generator: give another name to the branch `{name}`"),
+                        false => format!("`{name}` is an option of a branch by tag, filter, metadata or source, and not a branch name: give another name to this branch"),
+                    };
                     return Err(compat_refusal(
                         &format!("{path}.branch"),
                         name,
                         CompatDslRefusalReason::UnconsumedKey,
-                        format!("`{name}` is an nirs4all branch option, not a branch name; the structural lowering does not expand it"),
+                        detail,
                     ));
                 }
                 if let Some(value) = branch_object.get("branches") {
@@ -1207,51 +1070,88 @@ impl CompatDslLowerer {
         object: &serde_json::Map<String, serde_json::Value>,
         path: &str,
     ) -> Result<PipelineDslConcatTransformStep> {
+        let branches = self.lower_concat_transform(object, path)?;
+        let mut step = self.concat_step(object, branches)?;
+        let long = object["concat_transform"].as_object();
+        let long = long.filter(|long| long.contains_key("operations"));
+        let mut names = [Some(object), long].into_iter().flatten();
+        if let Some(name) = names.find_map(|one| one.get("name")?.as_str()) {
+            step.metadata.insert("dsl_name".into(), name.into());
+        }
+        Ok(step)
+    }
+
+    /// The transforms whose columns a `concat_transform` puts side by side. One that stands in
+    /// the list of another gives its own ones there.
+    fn lower_concat_transform(
+        &mut self,
+        object: &serde_json::Map<String, serde_json::Value>,
+        path: &str,
+    ) -> Result<Vec<PipelineDslConcatBranch>> {
         let value = object.get("concat_transform").expect("checked by caller");
+        let path = format!("{path}.concat_transform");
         // `{"operations": [...]}` is the long form of a list, and an operator is one view.
         let value = match value.as_object().zip(value.get("operations")) {
             Some((long, operations)) => {
-                let path = format!("{path}.concat_transform");
-                warn_unread_keys(long, &["operations"], &path, "concat_transform")?;
+                if long.contains_key("source_processing") {
+                    let detail = "the step reads every view; for one view, write the step in its list in `feature_augmentation`";
+                    return Err(refuse(&path, "source_processing", detail));
+                }
+                warn_unread_keys(long, &["operations", "name"], &path, "concat_transform")?;
                 operations
             }
             None => value,
         };
         let single = value.get("class").map(|_| vec![value.clone()].into());
-        let branches = match single.as_ref().unwrap_or(value) {
-            serde_json::Value::Array(values) => values
-                .iter()
-                .enumerate()
-                .map(|(index, value)| {
-                    Ok(PipelineDslConcatBranch {
-                        id: compat_branch_id(value, "choice", index),
-                        steps: self.lower_concat_operator_steps(
-                            value,
-                            &format!("{path}.concat_transform[{index}]"),
-                        )?,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?,
-            serde_json::Value::Object(map) => map
-                .iter()
-                .enumerate()
-                .map(|(index, (key, value))| {
-                    Ok(PipelineDslConcatBranch {
-                        id: sanitize_branch_id(key, index),
-                        steps: self.lower_concat_operator_steps(
-                            value,
-                            &format!("{path}.concat_transform.{key}"),
-                        )?,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?,
+        let mut branches = Vec::new();
+        match single.as_ref().unwrap_or(value) {
+            serde_json::Value::Array(values) => {
+                for (index, value) in values.iter().enumerate() {
+                    let id = compat_branch_id(value, "choice", index);
+                    let path = format!("{path}[{index}]");
+                    branches.extend(self.lower_concat_view(id, value, &path)?);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (index, (key, value)) in map.iter().enumerate() {
+                    let id = sanitize_branch_id(key, index);
+                    let path = format!("{path}.{key}");
+                    branches.extend(self.lower_concat_view(id, value, &path)?);
+                }
+            }
             _ => {
                 return Err(DagMlError::GraphValidation(format!(
-                    "{path}.concat_transform must be an array or object"
+                    "{path} must be an array or object"
                 )));
             }
+        }
+        Ok(branches)
+    }
+
+    /// A transform or a list of transforms, or those of a `concat_transform`, whose names then
+    /// start with `id` and a dot.
+    fn lower_concat_view(
+        &mut self,
+        id: String,
+        value: &serde_json::Value,
+        path: &str,
+    ) -> Result<Vec<PipelineDslConcatBranch>> {
+        let inner = value.as_object();
+        let Some(inner) = inner.filter(|inner| inner.contains_key("concat_transform")) else {
+            let steps = self.lower_concat_operator_steps(value, path)?;
+            return Ok(vec![PipelineDslConcatBranch { id, steps }]);
         };
-        self.concat_step(object, branches)
+        refuse_unread_keys(
+            inner,
+            &["concat_transform", "name"],
+            path,
+            "concat_transform",
+        )?;
+        let mut branches = self.lower_concat_transform(inner, path)?;
+        for branch in &mut branches {
+            branch.id = format!("{id}.{}", branch.id);
+        }
+        Ok(branches)
     }
 
     /// Lower the nirs4all `feature_augmentation` step: the columns that enter it, then those
@@ -1280,10 +1180,7 @@ impl CompatDslLowerer {
         for (index, view) in views.iter().enumerate() {
             if !view.is_null() {
                 let path = format!("{path}.feature_augmentation[{index}]");
-                branches.push(PipelineDslConcatBranch {
-                    id: format!("view{index}"),
-                    steps: self.lower_concat_operator_steps(view, &path)?,
-                });
+                branches.extend(self.lower_concat_view(format!("view{index}"), view, &path)?);
             }
         }
         if branches.len() == 1 {
@@ -1294,7 +1191,7 @@ impl CompatDslLowerer {
         // A view without an operator is the earlier views themselves.
         let mut written = branches.iter().skip(1);
         let keeps = views.iter().any(serde_json::Value::is_null)
-            || written.any(|view| view.steps.is_empty());
+            || written.any(|view| view.steps.is_empty() && !view.id.contains('.'));
         if action == "replace" && keeps {
             action = "add".into();
         }
@@ -1332,7 +1229,7 @@ impl CompatDslLowerer {
             .map(|step| match step {
                 PipelineDslStep::Transform(step) => Ok(step),
                 _ => Err(DagMlError::GraphValidation(format!(
-                    "{path} concat_transform branches currently accept only preprocessing/transform steps"
+                    "{path}: each entry of this list holds transforms of the features, or is one `concat_transform`"
                 ))),
             })
             .collect()
@@ -1895,7 +1792,10 @@ impl CompatDslLowerer {
                 "{path}: a list under `{KEYWORD}` needs at least one operation, with the options of each one beside its class"
             )));
         }
-        let steps = operators.iter().enumerate().map(|(index, operator)| {
+        // Null is a choice that gives no operation.
+        let operators = operators.iter().enumerate();
+        let operators = operators.filter(|(_, operator)| !operator.is_null());
+        let steps = operators.map(|(index, operator)| {
             let object = serde_json::Map::from_iter([(KEYWORD.to_string(), operator.clone())]);
             lower(&object, operator, &format!("{path}.{KEYWORD}[{index}]"))
         });
@@ -2064,7 +1964,8 @@ impl CompatDslLowerer {
         let mut controller_id = optional_object_field(object, "controller_id")?;
         let mut leakage_policy =
             optional_object_field(object, "leakage_policy")?.unwrap_or_default();
-        let mut fold_set: Option<crate::fold::FoldSet> = optional_object_field(object, "fold_set")?;
+        let mut fold_set: Option<crate::Shared<crate::fold::FoldSet>> =
+            optional_object_field(object, "fold_set")?;
         match split {
             serde_json::Value::String(kind) => {
                 params.insert("kind".to_string(), serde_json::Value::String(kind.clone()));
@@ -2458,22 +2359,4 @@ fn unknown_step(object: &serde_json::Map<String, serde_json::Value>, path: &str)
         names(found),
         names(keywords.map(|one| one.name).collect())
     ))
-}
-
-/// Whether a model shared by the branches can follow these steps of one branch: they hold no
-/// model of their own, and a merge joins each branch in them.
-pub(super) fn gives_features(steps: &[PipelineDslStep]) -> bool {
-    use PipelineDslStep::*;
-    let merged = |at: usize| matches!(steps.get(at + 1), Some(Merge(_)));
-    steps.iter().enumerate().all(|(at, step)| match step {
-        Model(shared) => shared.metadata.contains_key("dsl_shared_model_path"),
-        MergeModel(_) | Tuner(_) | Generator(_) => false,
-        Merge(merge) => !merge_consumes_predictions(merge),
-        Sequential(sequence) => gives_features(&sequence.steps),
-        Branch(branch) => {
-            let mut branches = branch.branches.iter();
-            merged(at) && branches.all(|branch| gives_features(&branch.steps))
-        }
-        _ => true,
-    })
 }

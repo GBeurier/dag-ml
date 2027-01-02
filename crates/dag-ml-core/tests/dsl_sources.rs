@@ -603,7 +603,7 @@ fn a_branch_by_source_refuses_what_it_cannot_join() {
     }
     let tag = json!({"branch": {"by_source": true, "steps": [{"tag": "toy:tall"}, SCALE]}});
     let tag = refusal(json!([tag, {"merge": "concat"}, ridge()]), sources);
-    assert!(tag.contains("put this step before the branch"), "{tag}");
+    assert!(tag.contains("Put this step before the branch"), "{tag}");
     let mut one = facts(&[]);
     one.joined_sources = vec!["nir".into()];
     let recipe = json!({"schema": "dag-ml.pipeline-dsl.v1", "dsl": [ridge()]});

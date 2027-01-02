@@ -4,7 +4,7 @@ use serde_json::Value;
 
 /// The words that hold an operator, a list of operators or steps. A text below another word is no
 /// operator.
-const HOLDERS: [&str; 42] = [
+const HOLDERS: [&str; 44] = [
     // The list of steps, in a recipe, a branch or a candidate.
     "pipeline",
     "steps",
@@ -42,6 +42,8 @@ const HOLDERS: [&str; 42] = [
     "operator",
     "filters",
     "transformers",
+    "transformer",
+    "operations",
     "augmenters",
     "by_filter",
     "base",
@@ -102,7 +104,8 @@ fn walk<E>(
                         if groups && key == "steps"
                             || NAMED.contains(&key.as_str())
                                 && !chains.keys().any(is_group)
-                                && !chains.contains_key("class") =>
+                                && !chains.contains_key("class")
+                                && !chains.contains_key("operations") =>
                     {
                         for chain in chains.values_mut() {
                             walk(chain, named, visit)?;
@@ -110,6 +113,8 @@ fn walk<E>(
                     }
                     // `visit` had it with its object.
                     Value::String(_) if key == "class" => {}
+                    // The name of a preset.
+                    Value::String(_) if key == "auto_transfer_preproc" => {}
                     _ if CLOSED.contains(&key.as_str()) => {}
                     _ => {
                         let key = key.as_str();
@@ -147,6 +152,9 @@ mod tests {
                 {"sample_augmentation": {"transformers": ["OP"], "balance": "TEXT"}},
                 {"feature_augmentation": {"_or_": ["OP", ["OP", null]], "pick": 2, "_mutex_": [["OP", "OP"]]}},
                 {"concat_transform": {"metadata": ["OP"]}},
+                {"concat_transform": {"operations": ["OP", {"concat_transform": ["OP"]}], "name": "TEXT"}},
+                {"sample_augmentation": {"transformers": [{"transformer": "OP", "variation_scope": "TEXT"}]}},
+                {"auto_transfer_preproc": "TEXT"},
                 {"rep_to_sources": "TEXT"},
                 {"auto_transfer_preproc": {"preprocessing_spec": ["OP"]}},
                 {"branch": {"by_metadata": "TEXT", "values": {"a": ["TEXT"]},

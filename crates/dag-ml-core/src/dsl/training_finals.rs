@@ -4,6 +4,7 @@
 use super::training_request::refuse;
 use super::training_stack::{is_table, Reads};
 use super::*;
+use crate::training::GROUP_MODELS_METADATA_KEY;
 
 /// The pipeline of each final model, in written order. `trained` holds every model with the
 /// models that it reads, and `finals` the ones that no other model reads. A step after them
@@ -78,7 +79,7 @@ pub(super) fn keep_models(
     }
     // The branches whose features the next step reads.
     let joined = |steps: &[PipelineDslStep], index: usize| match steps.get(index + 1) {
-        Some(PipelineDslStep::Merge(merge)) if !is_mean(merge) && !is_table(merge) => {
+        Some(PipelineDslStep::Merge(merge)) if !joins_models(merge) && !is_table(merge) => {
             let named = merge.metadata.get("feature_branches");
             Some(named.and_then(|named| named.as_array()).cloned())
         }
@@ -95,7 +96,7 @@ pub(super) fn keep_models(
         match step {
             PipelineDslStep::Model(step) => kept.contains(&step.id),
             PipelineDslStep::MergeModel(step) => kept.contains(&step.id),
-            PipelineDslStep::Merge(step) if is_mean(step) || is_table(step) => {
+            PipelineDslStep::Merge(step) if joins_models(step) || is_table(step) => {
                 kept.contains(&step.id)
             }
             PipelineDslStep::Sequential(step) => {
@@ -132,13 +133,19 @@ pub(super) fn is_mean(step: &PipelineDslMergeStep) -> bool {
     modes.contains(&step.merge_mode.as_str())
 }
 
+/// Whether a merge joins the predictions of models and ends a pipeline: a mean, or the models of
+/// the groups of a branch.
+fn joins_models(step: &PipelineDslMergeStep) -> bool {
+    is_mean(step) || step.metadata.contains_key(GROUP_MODELS_METADATA_KEY)
+}
+
 fn holds_model(step: &PipelineDslStep, kept: &BTreeSet<NodeId>) -> bool {
     let any = |steps: &[PipelineDslStep]| steps.iter().any(|step| holds_model(step, kept));
     match step {
         PipelineDslStep::Model(step) => kept.contains(&step.id),
         PipelineDslStep::MergeModel(step) => kept.contains(&step.id),
         PipelineDslStep::Merge(step) => {
-            (is_mean(step) || is_table(step)) && kept.contains(&step.id)
+            (joins_models(step) || is_table(step)) && kept.contains(&step.id)
         }
         PipelineDslStep::Sequential(step) => any(&step.steps),
         PipelineDslStep::Branch(step) => step.branches.iter().any(|branch| any(&branch.steps)),

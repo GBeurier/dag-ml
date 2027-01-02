@@ -78,7 +78,7 @@ sample_filter | step | supported | Remove rows with one filter. With `filters` a
 sample_augmentation | step | supported | Add changed copies of the training rows.
 feature_augmentation | step | supported | Add transformed views of the features.
 augmentation | step | supported | Add copies with an operator that changes rows and features.
-concat_transform | step | supported | Join the features of several transforms.
+concat_transform | step | supported | Join the features of several transforms, in a list, or in `operations` with a `name` beside it.
 branch | step | supported | Run several lists of steps, on all rows or on groups of rows.
 merge | step | supported | Join the features, predictions or rows of the branches, or the data sources.
 merge_sources | step | alias | Same as `merge`.
@@ -87,7 +87,7 @@ residual | step | supported | Learn what a first model misses.
 sources | step | supported | The names of the data sources, which must be those of the data.
 rep_to_sources | step | supported | Put the repetitions of a sample side by side, each as a data source.
 rep_to_pp | step | supported | Put the repetitions of a sample side by side, each as a view of its source.
-auto_transfer_preproc | step | supported | Choose the steps that bring the test rows, of another instrument, close to the training rows. The host replaces it by these steps before the training.
+auto_transfer_preproc | step | supported | Choose the steps that bring the test rows, of another instrument, close to the training rows. Its value is an object of options, the name of a `preset`, or `true`. The host replaces it by these steps before the training.
 chart | step | supported | Draw, with a controller of the host.
 chart_2d | step | supported | Draw the spectra that the next step receives in the final fit.
 2d_chart | step | alias | Same as `chart_2d`.
@@ -134,8 +134,8 @@ model_input | step option | plan | The named inputs of a model.
 variants | step option | plan | Alternatives in the canonical form. A training recipe uses generators.
 generators | step option | plan | Parameter lists in the canonical form. A training recipe uses generators.
 fit_inputs | step option | supported | The columns that a fit reads beside the features and the target.
-force_layout | step option | supported | The table that the operator receives. Only `2d`: one row for each sample. A model without a parameter `force_layout` receives it already.
-na_policy | step option | supported | Of a `preprocessing` or a `model`: `replace` puts `fill_value` in the place of each missing value that the step reads.
+force_layout | step option | supported | The array that a network receives for each sample: `2d` or `2d_interleaved` for one row, `3d` for channels x wavelengths, `3d_transpose` for wavelengths x channels. Every other operator receives `2d` already.
+na_policy | step option | supported | Of a `preprocessing` or a `model`: `replace` puts `fill_value` in the place of each missing value that the step reads. `ignore` leaves them, as without the option.
 fill_value | step option | supported | The number of `na_policy: replace`. Default 0.
 _comment | step option | supported | A remark beside a keyword. It changes nothing.
 comment | step option | supported | A remark. It changes nothing.
@@ -172,7 +172,7 @@ merge | auto_transfer_preproc option | supported | Give these chains side by sid
 n_components | auto_transfer_preproc option | supported | The principal components of the measures. Default 10.
 weights | auto_transfer_preproc option | supported | The part of each measure in the rank: `centroid`, `covariance`, `spread` and `evr`.
 action | feature_augmentation option | supported | `add` (default) gives new views of every view, `extend` of the first one; `replace` gives new views of every view and drops the earlier ones. A view that is `null` keeps them.
-transformers | sample_augmentation option | supported | The augmenters.
+transformers | sample_augmentation option | supported | The augmenters. An object with `transformer` and `variation_scope` gives one of them its own scope.
 count | sample_augmentation option | supported | The copies of each row. Default 1.
 selection | sample_augmentation option | supported | `random` draws the augmenter of each copy, `all` takes them in turn.
 random_state | sample_augmentation option | supported | The seed of the copies.

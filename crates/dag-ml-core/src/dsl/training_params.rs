@@ -56,16 +56,17 @@ pub(super) fn read_fit_options(
         Err(compat_refusal(path, key, reason, detail))
     };
     let given = |key: &str| object.get(key).filter(|value| !value.is_null());
-    if let Some(layout) = given("force_layout").filter(|layout| *layout != "2d") {
-        let detail = format!(
-            "an operator receives one row for each sample and one column for each variable, \
-             which is `2d`, not {layout}"
-        );
-        return refuse("force_layout", detail);
-    }
-    // A network that would get its rows in another shape reads the option.
-    if let Some(layout) = given("force_layout").filter(|_| keyword == "model") {
-        params.insert("force_layout".into(), layout.clone());
+    if let Some(layout) = given("force_layout") {
+        // The host of a network reads the option, and refuses a name that it does not know.
+        if keyword == "model" {
+            params.insert("force_layout".into(), layout.clone());
+        } else if layout != "2d" {
+            let detail = format!(
+                "a transform receives one row for each sample and one column for each variable, \
+                 which is `2d`, not {layout}: write the option beside the network"
+            );
+            return refuse("force_layout", detail);
+        }
     }
     if let Some(inputs) = given("fit_inputs") {
         params.insert("fit_inputs".into(), inputs.clone());

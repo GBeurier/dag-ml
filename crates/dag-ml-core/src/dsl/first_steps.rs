@@ -1,7 +1,7 @@
 //! The first step on a source. A series of variable length has no matrix before that step, so a
 //! host that has such a source applies the step to it before the training and before a prediction.
 use super::chart_steps::chart_word;
-use super::compat_helpers::{recipe_steps, repetition_options};
+use super::compat_helpers::{is_no_step, recipe_steps, repetition_options};
 use super::training_request::refuse;
 use super::*;
 use serde_json::Value;
@@ -9,7 +9,7 @@ use serde_json::Value;
 /// Whether a step of the recipe itself reads no feature.
 fn reads_no_feature(step: &Value) -> bool {
     let of_rows = ["split", "y_processing"].iter();
-    step.is_null()
+    is_no_step(step)
         || of_rows.into_iter().any(|key| step.get(key).is_some())
         || repetition_options(step).is_some()
         || chart_word(step).is_some()

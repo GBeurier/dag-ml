@@ -95,6 +95,9 @@ pub struct SampleAugmentation {
     /// For each augmenter that does not write its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variation_scope: Option<VariationScope>,
+    /// The scope beside each augmenter, that of the node first. Empty when none has one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_scopes: Vec<Option<VariationScope>>,
     /// `y` or a metadata column: the rows of each of its values get copies up to one size.
     pub balance: Option<String>,
     /// One of `target_size`, `max_factor` and `ref_percentage`, with its value.
@@ -136,6 +139,12 @@ impl SampleAugmentation {
     /// The step of a node, if it is one.
     pub fn of(params: &BTreeMap<String, serde_json::Value>) -> Result<Option<Self>> {
         read_node_param(params, SAMPLE_AUGMENTATION_PARAM)
+    }
+
+    /// The scope that the recipe gives to an augmenter: 0 is the operator of the node.
+    pub fn scope(&self, augmenter: usize) -> Option<VariationScope> {
+        let own = self.own_scopes.get(augmenter).copied().flatten();
+        own.or(self.variation_scope)
     }
 
     /// The base seed of each augmenter: its own `seed` or `random_state`, else the one of
@@ -315,7 +324,43 @@ impl CompatDslLowerer {
         };
         let augmenters = given("transformers").filter(|_| !value.is_array());
         let augmenters = augmenters.and_then(|list| list.as_array());
-        let Some((first, others)) = augmenters.and_then(|list| list.split_first()) else {
+        let read_scope = |options: &Object| {
+            let scope = options.get("variation_scope");
+            let scope = scope.filter(|scope| !scope.is_null());
+            let read = scope.map(VariationScope::deserialize).transpose();
+            read.map_err(|_| {
+                let value = &options["variation_scope"];
+                invalid(&format!(
+                    ": `variation_scope` must be `sample` or `batch`, got {value}"
+                ))
+            })
+        };
+        // `{"transformer": ..., "variation_scope": ...}` gives one augmenter its own scope.
+        let mut operators = Vec::new();
+        let mut own_scopes = Vec::new();
+        for augmenter in augmenters.into_iter().flatten() {
+            let wrapper = augmenter.as_object();
+            let wrapper = wrapper.filter(|one| one.contains_key("transformer"));
+            let Some(wrapper) = wrapper else {
+                operators.push(augmenter.clone());
+                own_scopes.push(None);
+                continue;
+            };
+            let read = ["transformer", "variation_scope"];
+            refuse_unread_keys(wrapper, &read, path, "sample_augmentation")?;
+            let (operator, scope) = (&wrapper["transformer"], read_scope(wrapper)?);
+            let inside = operator.pointer("/params/variation_scope");
+            if scope.is_some() && inside.is_some_and(|inside| *inside != wrapper[read[1]]) {
+                let detail = ": an augmenter has two values of `variation_scope`; write it once";
+                return Err(invalid(detail));
+            }
+            operators.push(operator.clone());
+            own_scopes.push(scope);
+        }
+        if own_scopes.iter().all(Option::is_none) {
+            own_scopes.clear();
+        }
+        let Some((first, others)) = operators.split_first() else {
             return Err(invalid(" needs at least one augmenter in `transformers`"));
         };
         // Several augmenters have their own `params`.
@@ -365,19 +410,14 @@ impl CompatDslLowerer {
             Ok(intervals)
         });
         let balance = given("balance").map(String::deserialize).transpose();
-        let scope = given("variation_scope").map(VariationScope::deserialize);
-        let variation_scope = scope.transpose().map_err(|_| {
-            let value = &options["variation_scope"];
-            invalid(&format!(
-                ": `variation_scope` must be `sample` or `batch`, got {value}"
-            ))
-        })?;
+        let variation_scope = read_scope(options)?;
         let options = SampleAugmentation {
             step: self.augmentation_counter,
             seed: number("random_state")?.unwrap_or(self.root_seed),
             selection: selection.unwrap_or_default(),
             count: number("count")?.map(|count| count as usize),
             variation_scope,
+            own_scopes,
             balance: balance.map_err(|error| invalid(&format!(": `balance`: {error}")))?,
             size: sizes.pop(),
             intervals: intervals.transpose()?,

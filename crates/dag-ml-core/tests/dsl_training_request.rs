@@ -293,9 +293,7 @@ fn stacking_table(task: &NodeTask, delivery: StackingDelivery) -> Rows {
     for source in &task.stacking_features[&delivery] {
         let input = &task.prediction_inputs[&source.key];
         for (id, row) in input.sample_ids.iter().zip(&input.values) {
-            let row = source
-                .column
-                .map_or(&row[..], |column| &row[column..=column]);
+            let row = source.column.map_or(row, |column| &row[column..=column]);
             table.entry(id.clone()).or_default().extend(row);
         }
     }
@@ -946,7 +944,7 @@ fn try_train_supported(
         controllers: &controllers,
         data_provider: &provider,
         relations: &facts.relations,
-        training_influence: &influence,
+        training_influence: Some(&influence),
         artifact_store: &mut store,
         warnings: Vec::new(),
         diagnostics: BTreeMap::new(),
@@ -3685,6 +3683,63 @@ fn a_model_in_each_branch_leaves_the_features_to_their_merge() {
     }
 }
 
+/// The steps between a branch and its merge, or the end of the recipe, run on every branch.
+#[test]
+fn a_step_after_a_branch_runs_on_each_branch() {
+    let ridge = |feature: usize, alpha: f64| json!({"model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": alpha}}});
+    let branch = json!({"branch": {"raw": [null], "scaled": ["toy:scale"]}});
+    let of = |steps: Value| {
+        train(
+            compile_sites(&steps.to_string(), &facts()).unwrap(),
+            &facts(),
+        )
+    };
+    let expected = |scaled: bool, feature: usize, alpha: f64| {
+        expected_oof(&config(scaled, feature, alpha), &alternating())
+    };
+    // Two models, and a step that only the second one reads.
+    let run = of(json!([branch, ridge(0, 0.5), "toy:scale", ridge(1, 3.0)]));
+    let finals = [
+        (false, 0, 0.5),
+        (true, 1, 3.0),
+        (true, 0, 0.5),
+        (true, 1, 3.0),
+    ];
+    assert_eq!(run.variants().len(), finals.len());
+    for (ordinal, (scaled, feature, alpha)) in finals.into_iter().enumerate() {
+        assert_same_oof(&run.oof(ordinal), &expected(scaled, feature, alpha));
+    }
+    // A choice of the shared model is the same one in each branch.
+    let choice = json!({"_or_": [ridge(0, 0.5), ridge(1, 3.0)]});
+    let run = of(json!([branch, choice]));
+    let mut found = (0..4).map(|at| run.oof(at)).collect::<Vec<_>>();
+    for feature_alpha in [(0, 0.5), (1, 3.0)] {
+        for scaled in [false, true] {
+            let expected = expected(scaled, feature_alpha.0, feature_alpha.1);
+            let close = |one: &BTreeMap<SampleId, f64>| {
+                one.iter()
+                    .all(|(id, value)| (value - expected[id]).abs() < 1e-9)
+            };
+            let at = found.iter().position(close).expect("one final model");
+            found.remove(at);
+        }
+    }
+    assert!(found.is_empty());
+    // A stack reads the model of each branch.
+    let merge = json!({"merge": "predictions"});
+    let last =
+        |column: usize| json!({"model": {"class": "toy:stack_mean", "params": {"column": column}}});
+    let written =
+        json!({"branch": {"raw": [ridge(1, 0.5)], "scaled": ["toy:scale", ridge(1, 0.5)]}});
+    let [raw, scaled] = [0, 1].map(|column| {
+        let run = of(json!([branch, ridge(1, 0.5), merge, last(column)]));
+        let alone = of(json!([written, merge, last(column)]));
+        assert_same_oof(&run.oof(0), &alone.oof(0));
+        run.oof(0)
+    });
+    assert_ne!(raw, scaled);
+}
+
 #[test]
 fn a_merge_of_features_reads_the_branches_that_it_names() {
     let ridge = |feature: usize| json!({"model": {"class": "toy:ridge", "params": {"feature": feature, "alpha": 0.5}}});
@@ -4410,7 +4465,7 @@ fn averages_that_cannot_run_are_refused() {
         (json!([ridge(), mean()]), reads),
         (
             json!([by_site, mean()]),
-            r#"a branch by metadata needs {"merge": "features"} or {"merge": "concat"}"#,
+            "the models of the groups end the recipe",
         ),
         (
             json!([two(), {"merge": "mean", "include_original": true}]),
@@ -4989,6 +5044,7 @@ fn unread_keys_in_the_policies_and_splits_of_a_compatible_recipe_are_refused() {
     let split = compile(&chain.to_string())
         .unwrap()
         .campaign
+        .into_value()
         .split_invocation
         .unwrap();
     assert_eq!(
@@ -5037,7 +5093,7 @@ fn unread_keys_in_the_policies_and_splits_of_a_compatible_recipe_are_refused() {
 fn split_settings_are_kept_where_the_split_reads_them() {
     let split = |dsl: &Value| {
         let request = compile(&dsl.to_string()).unwrap();
-        request.campaign.split_invocation.unwrap()
+        request.campaign.into_value().split_invocation.unwrap()
     };
     for canonical in [true, false] {
         let mut holdout = given_folds(canonical, true);
@@ -6174,17 +6230,17 @@ fn a_branch_by_metadata_that_cannot_place_every_row_is_refused() {
             merge,
             "`min_samples` asks for 30",
         ),
-        (by_site("[]"), merge, "one or more X transforms"),
-        (by_site("{}"), merge, "only duplication branches"),
+        (by_site("[]"), merge, "its list has no step"),
+        (by_site("{}"), merge, "`steps` names no group"),
         (
             by_site(&format!("[{ridge}]")),
             merge,
-            "one or more X transforms",
+            "the models of the groups end the recipe",
         ),
         (
             list.clone(),
             r#""predictions""#,
-            "With one model for each group",
+            "after a branch by metadata, this merge is",
         ),
         (
             list.replace(r#""site""#, r#"{"_or_": ["site", "batch"]}"#),
@@ -6203,11 +6259,13 @@ fn a_branch_by_metadata_that_cannot_place_every_row_is_refused() {
             "a search changes parameters of the model",
         ),
     ] {
-        let error = compile_sites(&row_recipe(&head, merge), &sites(SITES)).unwrap_err();
-        assert!(error.to_string().contains(reason), "{head}: {error}");
+        match compile_sites(&row_recipe(&head, merge), &sites(SITES)) {
+            Err(error) => assert!(error.to_string().contains(reason), "{head}: {error}"),
+            Ok(_) => panic!("{head} is accepted"),
+        }
     }
-    let error = compile_sites(&format!("[{list}, {ridge}]"), &sites(SITES)).unwrap_err();
-    assert!(error.to_string().contains("just after it"), "{error}");
+    // A model just after the branch is one model for each group.
+    compile_sites(&format!("[{list}, {ridge}]"), &sites(SITES)).unwrap();
 
     // Two rows without a value, as null or as nothing.
     let mut facts = sites(SITES);
@@ -6560,37 +6618,113 @@ fn folds_without_a_splitter_keep_each_group_in_training() {
     assert_eq!(held.collect::<Vec<_>>(), expected);
 }
 
+/// Each group runs its list, then the steps after the branch. Each model of a list, and each other
+/// model of the recipe, is one pipeline.
+#[test]
+fn each_model_of_a_list_is_one_model_for_each_group() {
+    let facts = site_folds(&KEPT, SITES);
+    let ridge = r#"{"model": {"class": "toy:ridge", "params": {"alpha": 0.5}}}"#;
+    let two = format!(r#"[{ridge}, "toy:scale", {ridge}]"#);
+    for (steps, scaled) in [
+        (
+            format!(r#"{}, {ridge}"#, by_site(r#"["toy:scale"]"#)),
+            &[true][..],
+        ),
+        (
+            format!(r#"{}, "toy:scale", {ridge}"#, by_site("[]")),
+            &[true],
+        ),
+        (by_site(&two), &[false, true]),
+        (
+            format!(r#"{}, {{"merge": "concat"}}"#, by_site(&two)),
+            &[false, true],
+        ),
+        (
+            format!(
+                r#"{}, "toy:scale", {ridge}"#,
+                by_site(&format!("[{ridge}]"))
+            ),
+            &[false, true],
+        ),
+        (
+            by_site(&format!(
+                r#"[{{"branch": [[{ridge}], ["toy:scale", {ridge}]]}}]"#
+            )),
+            &[false, true],
+        ),
+    ] {
+        let run = train(
+            compile_sites(&format!("[{steps}]"), &facts).unwrap(),
+            &facts,
+        );
+        assert_eq!(run.variants().len(), scaled.len(), "{steps}");
+        for (ordinal, scaled) in scaled.iter().enumerate() {
+            let folds = materialized_folds(&run.request);
+            let expected = folds
+                .iter()
+                .flat_map(|(train, held)| by_group(train, held, *scaled))
+                .collect();
+            assert_same_oof(&run.oof(ordinal), &expected);
+        }
+    }
+
+    let dsl = format!("[{ridge}, {}]", by_site(&format!("[{ridge}]")));
+    let run = train(compile_sites(&dsl, &facts).unwrap(), &facts);
+    let folds = materialized_folds(&run.request);
+    assert_same_oof(&run.oof(0), &expected_oof(&config(false, 1, 0.5), &folds));
+    assert_same_oof(&run.oof(1), &predictable(&run));
+}
+
 #[test]
 fn group_models_that_cannot_run_are_refused() {
     let ridge = r#"{"model": "toy:ridge"}"#;
     let merge = r#"{"merge": "concat"}"#;
     let one = by_site(&format!("[{ridge}]"));
-    let guide = "write one model at the end of each list";
     let facts = site_folds(&KEPT, SITES);
+    let listed = |list: &str| format!("{}, {merge}", by_site(list));
     for (steps, reason) in [
-        (format!("{one}, {ridge}"), "just after it"),
-        (format!(r#"{one}, {{"merge": "features"}}"#), guide),
+        (
+            format!(r#"{one}, {{"merge": "features"}}"#),
+            "end the recipe",
+        ),
         (
             format!(r#"{one}, {{"merge": "predictions"}}"#),
-            "With one model for each group",
+            r#"this merge is {"merge": "concat"}"#,
         ),
-        (format!("{one}, {merge}, {ridge}"), guide),
+        (format!("{one}, {merge}, {ridge}"), "end the recipe"),
         (
             format!("[{one}, {merge}], {ridge}"),
-            "no step that a later step reads",
-        ),
-        (
-            format!("{}, {merge}", by_site(&format!("[{ridge}, {ridge}]"))),
-            guide,
+            "no step can follow them",
         ),
         (
             format!(
-                r#"{}, {merge}"#,
-                by_site(&format!(r#"[{ridge}, "toy:scale"]"#))
+                r#"{{"branch": {{"a": [{one}, {merge}], "b": ["toy:scale"]}}}}, {{"merge": "features"}}, {ridge}"#
             ),
-            guide,
+            "no step can follow them",
         ),
-        (format!("{ridge}, {one}, {merge}"), "no other model before"),
+        (
+            listed(&format!(r#"[{ridge}, "toy:scale"]"#)),
+            "no model follows the last step",
+        ),
+        (
+            listed(&format!(
+                r#"[{{"branch": [[{ridge}], [{ridge}]]}}, {{"merge": "predictions"}}, {ridge}]"#
+            )),
+            "the list of a group holds",
+        ),
+        (
+            listed(&format!(
+                r#"{{"A 1": [{ridge}, {ridge}], "B": [{ridge}], "Lot é": [{ridge}]}}"#
+            )),
+            "the same number of models",
+        ),
+        (
+            format!(
+                r#"{}, {merge}, {ridge}"#,
+                by_site(r#"[{"exclude": "toy:tall"}, "toy:scale"]"#)
+            ),
+            "without a model, the list of a group holds X transforms only",
+        ),
         (
             format!(
                 "{}, {merge}",
@@ -8252,6 +8386,30 @@ fn a_search_need_not_be_that_of_the_last_model() {
     }
 }
 
+/// Each branch has its own search, which reads the steps of this branch.
+#[test]
+fn a_model_after_a_branch_has_one_search_in_each_branch() {
+    let model = format!(
+        r#"{{"model": {{"class": "toy:ridge", "params": {{"feature": 1, "alpha": 1.0}}}}, {}}}"#,
+        finetune(&ALPHAS, "")
+    );
+    let facts = three_folds();
+    let run = |steps: String| try_finetune(&steps, &facts, &ALPHAS, f64::INFINITY, &[], |_| {});
+    let both = run(format!(
+        r#"[{{"branch": {{"raw": [null], "scaled": ["toy:scale"]}}}}, {model}]"#
+    ))
+    .unwrap();
+    for (ordinal, steps) in [format!("[{model}]"), format!(r#"["toy:scale", {model}]"#)]
+        .into_iter()
+        .enumerate()
+    {
+        assert_same_oof(&both.oof(ordinal), &run(steps).unwrap().oof(0));
+    }
+    // The outcome has the searches of the branch that it chose, one for each fold.
+    let searches = both.outcome.fold_searches.iter();
+    assert_eq!(searches.filter(|one| one.fold_id.is_some()).count(), 3);
+}
+
 #[test]
 fn a_choice_holds_a_model_with_a_search_and_a_model_without_one() {
     let dsl = format!(
@@ -8885,6 +9043,30 @@ fn a_search_tunes_each_named_model_of_a_stack() {
     let space = r#""sampler":"grid","space":{"last.column":[0,1]}"#;
     let bare = scores(&search_grid(&bare.to_string(), space, &facts()));
     assert_eq!(bare, both);
+
+    // The model that two branches share takes one value, as two models of one name do not.
+    let shared = json!([
+        {"branch": {"raw": [null], "scaled": ["toy:scale"]}},
+        {"name": "base", "model": {"class": "toy:ridge", "params": {"feature": 0, "alpha": 1.0}}},
+        {"merge": "predictions"},
+        {"model": {"class": "toy:stack_mean", "params": {"column": 1}}},
+    ]);
+    let space = r#""sampler":"grid","space":{"base.alpha":[0.1,2.0]}"#;
+    let run = search_grid(&shared.to_string(), space, &facts());
+    let found = scores(&run);
+    for (score, alpha) in found.iter().zip([0.1, 2.0]) {
+        let ridge =
+            json!({"model": {"class": "toy:ridge", "params": {"feature": 0, "alpha": alpha}}});
+        let written = json!([
+            {"branch": {"raw": [ridge], "scaled": ["toy:scale", ridge]}},
+            {"merge": "predictions"},
+            {"name": "last", "model": {"class": "toy:stack_mean", "params": {"column": 1}}},
+        ]);
+        let one = r#""sampler":"grid","space":{"last.column":[1]}"#;
+        let alone = search_grid(&written.to_string(), one, &facts());
+        assert_close(*score, scores(&alone)[0]);
+    }
+    assert_ne!(found[0], found[1]);
 
     // One search chooses between a model and a stack, each written as a list of steps.
     let one = json!([{"name": "one", "model": {"class": "toy:ridge", "params": {"feature": 1, "alpha": 1.0}}}]);
@@ -9716,12 +9898,20 @@ fn a_split_names_the_columns_of_its_groups() {
         (r#", "group": ["site", "year"]"#, vec!["site", "year"]),
     ] {
         assert_eq!(recipe_of(options).split_groups().unwrap(), columns);
-        let split = compile(options, &data).unwrap().campaign.split_invocation;
+        let split = compile(options, &data)
+            .unwrap()
+            .campaign
+            .into_value()
+            .split_invocation;
         let names = split.unwrap().params.into_keys().collect::<Vec<_>>();
         assert_eq!(names, ["block", "method_id"], "{options}");
     }
     let one_row = r#", "group_by": "batch", "group_features": "median", "group_target": "first""#;
-    let split = compile(one_row, &data).unwrap().campaign.split_invocation;
+    let split = compile(one_row, &data)
+        .unwrap()
+        .campaign
+        .into_value()
+        .split_invocation;
     let values = json!({"features": "median", "target": "first"});
     assert_eq!(split.unwrap().params["group_values_v1"], values);
     for (options, message) in [

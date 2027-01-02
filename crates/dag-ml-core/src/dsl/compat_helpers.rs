@@ -203,6 +203,31 @@ pub(crate) fn repetition_options(
     let mut keys = REPETITION_STEPS.iter();
     keys.find_map(|key| Some((*key, step.get(key)?)))
 }
+/// The steps that a choice of a generator can leave without an operator.
+const COMPAT_OPTIONAL_STEPS: [&str; 9] = [
+    "preprocessing",
+    "processing",
+    "transform",
+    "y_processing",
+    "y_transform",
+    "exclude",
+    "sample_augmentation",
+    "feature_augmentation",
+    "concat_transform",
+];
+/// Whether a step is `null`, or a keyword with `null`: there is nothing to do.
+pub(crate) fn is_no_step(step: &serde_json::Value) -> bool {
+    let Some(step) = step.as_object() else {
+        return step.is_null();
+    };
+    let words = step.iter();
+    let mut words = words
+        .filter(|(key, _)| COMPAT_STEP_KEYWORDS.contains(&key.as_str()))
+        .peekable();
+    words.peek().is_some()
+        && words
+            .all(|(key, value)| value.is_null() && COMPAT_OPTIONAL_STEPS.contains(&key.as_str()))
+}
 /// Names that nirs4all reads as options of a `branch` mapping.
 pub(crate) fn is_reserved_branch_name(name: &str) -> bool {
     name.starts_with('_')
@@ -732,6 +757,7 @@ pub(crate) fn compat_param_aliases(keyword: &str) -> &'static [&'static str] {
         ],
         "sample_augmentation" | "feature_augmentation" | "augmentation" => &["augmentation_params"],
         "data_generation" | "generation" => &["generation_params"],
+        "y_processing" => &["y_processing_params"],
         _ => &[],
     }
 }
@@ -937,6 +963,7 @@ pub(crate) fn compat_merge(
             "output_as",
             "aggregate",
             "test_aggregation",
+            "proba",
         ],
         &inner_path,
         "merge",
@@ -949,6 +976,7 @@ pub(crate) fn compat_merge(
     let sources = payload(&["sources", "source"])?;
     let concat = payload(&["concat"])?;
     let test_aggregation = payload(&["test_aggregation"])?;
+    let proba = payload(&["proba"])?;
     if let Some(rule) = &test_aggregation {
         crate::runtime::TestAggregation::read(rule, &inner_path)?;
     }
@@ -999,6 +1027,7 @@ pub(crate) fn compat_merge(
     };
     let reads_features = matches!(mode.as_str(), "features" | "all" | "mixed");
     for (key, unread) in [
+        ("proba", proba.is_some() && !reads_predictions),
         (
             "predictions",
             predictions.as_ref().is_some_and(unread_predictions),
@@ -1026,6 +1055,10 @@ pub(crate) fn compat_merge(
             ));
         }
     }
+    let predictions = match proba {
+        Some(proba) => Some(with_proba(predictions, proba, &inner_path)?),
+        None => predictions,
+    };
     let chosen = predictions
         .map(|value| compat_prediction_selectors(&value, before, branch, &inner_path))
         .transpose()?
@@ -1425,6 +1458,12 @@ pub(crate) fn compat_prediction_selectors(
     path: &str,
 ) -> Result<Vec<PipelineDslMergeSelector>> {
     let path = format!("{path}.predictions");
+    if let Some(options) = value.as_object() {
+        let entries = prediction_entries(options, branch.is_some(), &path)?.into_iter();
+        let entry =
+            |entry: serde_json::Value| compat_prediction_selector(&entry, before, branch, &path);
+        return entries.map(entry).collect();
+    }
     if let Some(items) = value
         .as_array()
         .filter(|items| items.iter().any(serde_json::Value::is_object))
@@ -1456,6 +1495,72 @@ pub(crate) fn compat_prediction_selectors(
         .into_iter()
         .map(|branch| selector(Some(branch), "all".into()))
         .collect())
+}
+/// The `predictions` of a merge with the `proba` that stands beside them.
+fn with_proba(
+    predictions: Option<serde_json::Value>,
+    proba: serde_json::Value,
+    path: &str,
+) -> Result<serde_json::Value> {
+    let mut options = match predictions {
+        Some(serde_json::Value::Object(options)) => options,
+        Some(serde_json::Value::Array(items)) if items.iter().any(serde_json::Value::is_object) => {
+            let detail = "`predictions` has an entry for each branch: write `proba` in the entries";
+            return Err(refuse(path, "proba", detail));
+        }
+        written => {
+            let branches = written.unwrap_or_else(|| "all".into());
+            serde_json::Map::from_iter([("branches".to_string(), branches)])
+        }
+    };
+    if options.insert("proba".into(), proba).is_some() {
+        return Err(refuse(
+            path,
+            "proba",
+            "it is also in `predictions`: write it once",
+        ));
+    }
+    Ok(options.into())
+}
+/// `{"branches", "models", "proba"}` as entries that say the same of each chosen branch. Without
+/// a branch before the merge, `branches` has the names of the models.
+fn prediction_entries(
+    options: &serde_json::Map<String, serde_json::Value>,
+    after_branch: bool,
+    path: &str,
+) -> Result<Vec<serde_json::Value>> {
+    refuse_unread_keys(options, &["branches", "models", "proba"], path, "merge")?;
+    let given = |key: &str| options.get(key).filter(|value| !value.is_null());
+    let chosen = |key: &str| given(key).filter(|value| *value != "all" && *value != true);
+    let (branches, models) = (chosen("branches"), chosen("models"));
+    let mut entry = serde_json::Map::new();
+    if let Some(proba) = given("proba") {
+        entry.insert("proba".into(), proba.clone());
+    }
+    let one = |key: &str, value: &serde_json::Value| {
+        let mut entry = entry.clone();
+        entry.insert(key.into(), value.clone());
+        serde_json::Value::Object(entry)
+    };
+    match (branches, models) {
+        (None, None) if entry.is_empty() => Ok(Vec::new()),
+        (None, None) => Ok(vec![entry.into()]),
+        (None, Some(models)) => Ok(vec![one("select", models)]),
+        (Some(names), None) if !after_branch => Ok(vec![one("select", names)]),
+        (Some(serde_json::Value::Array(branches)), None) if !branches.is_empty() => Ok(branches
+            .iter()
+            .map(|branch| one("branch", branch))
+            .collect()),
+        (Some(_), Some(_)) => {
+            let detail = "for some models of some branches, write a list with `{\"branch\": ..., \"select\": [...]}` for each branch";
+            Err(refuse(path, "models", detail))
+        }
+        (Some(_), None) => Err(refuse(
+            path,
+            "branches",
+            "write `all` or a list of branches",
+        )),
+    }
 }
 /// The models that `names` lists, in that order, as `{"models": [node ids]}`. Models that share a
 /// name are all read. Without `strict`, a name that no model has is left out.
@@ -1795,7 +1900,7 @@ pub(crate) fn named_branch(
     (id, BTreeMap::from_iter(written))
 }
 /// The name of a branch as the user wrote it.
-fn written_branch_name(branch: &PipelineDslBranch) -> &str {
+pub(crate) fn written_branch_name(branch: &PipelineDslBranch) -> &str {
     let name = branch.metadata.get(BRANCH_NAME);
     name.and_then(serde_json::Value::as_str)
         .unwrap_or(&branch.id)
