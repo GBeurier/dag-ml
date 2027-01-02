@@ -203,7 +203,7 @@ pub(crate) fn stack_choices(
     variant: &VariantId,
 ) -> Result<Vec<StackChoice>> {
     let applied = folds_to_apply(plan, reports, Some(variant))?;
-    let outer = plan.fold_set.as_ref().map(FoldSet::fold_ids);
+    let outer = plan.fold_set.as_deref().map(FoldSet::fold_ids);
     let fits = ctx.ranking_folds.iter().filter(|((own, node, fold), on)| {
         let needed = match fold {
             Some(fold) => applied.get(fold).is_some_and(|nodes| nodes.contains(node)),
@@ -253,7 +253,7 @@ pub(crate) fn choose_stacked_models(
 ) -> Result<StackingSelection> {
     let nested = resources.nested_stacking.as_ref();
     let folds = nested.map(|nested| &nested.inner.inner_fold_set);
-    let folds = folds.or(plan.fold_set.as_ref()).map(FoldSet::fold_ids);
+    let folds = folds.or(plan.fold_set.as_deref()).map(FoldSet::fold_ids);
     let variant = scope.variant_id.as_ref();
     if scope.phase == Phase::Predict || ctx.score_collector.is_empty() {
         if let Some(scores) = ctx.stack_choices.get(&node.node_id) {

@@ -1042,7 +1042,7 @@ pub(super) fn run(command: Command) -> Result<()> {
                 controllers: &controllers,
                 data_provider: &provider,
                 relations: &relations,
-                training_influence: &influence,
+                training_influence: Some(&influence),
                 artifact_store: &mut store,
                 warnings: Vec::new(),
                 diagnostics: BTreeMap::new(),

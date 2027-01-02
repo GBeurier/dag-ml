@@ -426,7 +426,7 @@ pub fn execute_training_json(
                 controllers: &resources.controllers,
                 data_provider: &resources.data_provider,
                 relations: &relations,
-                training_influence: &training_influence,
+                training_influence: Some(&training_influence),
                 artifact_store: &mut resources.artifact_store,
                 warnings,
                 diagnostics,

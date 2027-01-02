@@ -511,7 +511,7 @@ fn excluded_relation_views(
     fold_set.train_exclusion = train_exclusion;
     let model_id = NodeId::new("model:pls").unwrap();
     let mut campaign = oof_edge_campaign();
-    campaign.split_invocation.as_mut().unwrap().fold_set = Some(fold_set);
+    campaign.split_invocation.as_mut().unwrap().fold_set = Some(fold_set.into());
     campaign.data_bindings = BTreeMap::from([(model_id.clone(), vec![data_binding(&model_id)])]);
     let plan = build_execution_plan(
         "plan:fold.train.exclusion",
@@ -828,7 +828,7 @@ impl RuntimeController for TargetMissingProbeController {
 fn target_missing_plan(fold_set: FoldSet) -> ExecutionPlan {
     let model_id = NodeId::new("model:pls").unwrap();
     let mut campaign = oof_edge_campaign();
-    campaign.split_invocation.as_mut().unwrap().fold_set = Some(fold_set);
+    campaign.split_invocation.as_mut().unwrap().fold_set = Some(fold_set.into());
     campaign.data_bindings = BTreeMap::from([(model_id.clone(), vec![data_binding(&model_id)])]);
     build_execution_plan(
         "plan:target.missing",
@@ -979,7 +979,7 @@ fn target_missing_rows_in_a_controller_result_are_refused() {
     // No data binding: the model task carries no validation view, so only the
     // fold set's declaration can refuse the leaked row.
     let mut campaign = oof_edge_campaign();
-    campaign.split_invocation.as_mut().unwrap().fold_set = Some(fold_set);
+    campaign.split_invocation.as_mut().unwrap().fold_set = Some(fold_set.into());
     campaign.data_bindings = BTreeMap::new();
     campaign.shape_plans = BTreeMap::new();
     let plan = build_execution_plan(
@@ -1286,7 +1286,7 @@ fn target_missing_declarations_refuse_all_observations_fit_views() {
         .unsafe_flags
         .insert(crate::data::DataViewPolicy::ALLOW_FIT_CV_ALL_OBSERVATIONS_VIEW.to_string());
     let mut campaign = oof_edge_campaign();
-    campaign.split_invocation.as_mut().unwrap().fold_set = Some(fold_set);
+    campaign.split_invocation.as_mut().unwrap().fold_set = Some(fold_set.into());
     campaign.data_bindings = BTreeMap::from([(model_id, vec![binding])]);
     let error = build_execution_plan(
         "plan:target.missing.all",

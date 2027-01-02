@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 fn plan() -> ExecutionPlan {
     let graph = serde_json::from_str(include_str!("fixtures/package/minimal_graph.json")).unwrap();
-    let campaign = serde_json::from_str(include_str!(
+    let campaign: CampaignSpec = serde_json::from_str(include_str!(
         "fixtures/package/campaign_oof_generation.json"
     ))
     .unwrap();
@@ -107,7 +107,7 @@ fn resampling_can_omit_an_origin_pair_from_an_individual_fold() {
 fn deserialized_plans_refuse_swapped_folds_variants_seeds_and_bindings() {
     let original = plan();
     let mut forged = original.clone();
-    forged.fold_set = Some(folds(false));
+    forged.fold_set = Some(folds(false).into());
     assert!(forged
         .validate()
         .unwrap_err()

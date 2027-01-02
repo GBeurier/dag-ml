@@ -539,9 +539,9 @@ pub(crate) fn nested_campaigns(
 /// The plan with other folds, as one fold or the refit of an outer model runs it.
 pub(crate) fn plan_on_folds(plan: &ExecutionPlan, fold_set: &FoldSet) -> Result<ExecutionPlan> {
     let mut scoped_plan = plan.clone();
-    scoped_plan.fold_set = Some(fold_set.clone());
+    scoped_plan.fold_set = Some(fold_set.clone().into());
     if let Some(split) = &mut scoped_plan.campaign.split_invocation {
-        split.fold_set = Some(fold_set.clone());
+        split.fold_set = Some(fold_set.clone().into());
         // The scoped fold set is already a sub-universe of the REFIT scope.
         split.refit_scope = crate::plan::RefitScope::FullTrain;
     }

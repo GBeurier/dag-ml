@@ -107,7 +107,7 @@ pub(super) fn nested_stacking_test_plan(
         shuffle: false,
         seed: Some(13),
     }));
-    campaign.split_invocation.as_mut().unwrap().fold_set = Some(outer.clone());
+    campaign.split_invocation.as_mut().unwrap().fold_set = Some(outer.clone().into());
 
     let meta_id = NodeId::new("model:meta").unwrap();
     let base_a = NodeId::new("model:base.a").unwrap();
@@ -1763,7 +1763,7 @@ fn nested_stacking_resampled_refit_has_separate_exact_partitioned_oof() {
     assert_eq!(selected.len(), refit.folds.len());
     assert!(selected
         .iter()
-        .all(|block| block.values.iter().all(|row| row == &[1.0])));
+        .all(|block| block.values.iter().all(|row| row == [1.0])));
     let scope = PhaseScope {
         phase: Phase::Refit,
         variant_id: None,

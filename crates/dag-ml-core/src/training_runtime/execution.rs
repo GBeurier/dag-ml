@@ -18,7 +18,7 @@ fn consume_native_hpo_resume_transport(plan: &mut ExecutionPlan) -> Result<()> {
     // Preserve the dynamic JSON contract when serde uses preserve_order:
     // removing a member may otherwise swap the remaining member order.
     operation.sort_all_objects();
-    plan.campaign_fingerprint = stable_json_fingerprint(&plan.campaign)?;
+    plan.campaign_fingerprint = plan.campaign.fingerprint()?;
     plan.validate()
 }
 
@@ -96,7 +96,7 @@ type CandidateFit<'a> = dyn FnMut(&ExecutionPlan, &mut RunContext, Option<&mut F
 struct RankedVariants<'a> {
     projection: TrainingContractProjection,
     union: Option<&'a crate::training::OperatorUnion>,
-    training_influence: TrainingInfluenceManifest,
+    training_influence: Shared<TrainingInfluenceManifest>,
     selection: VariantSelectionOutcome,
     selection_metric: RegressionMetricKind,
     metric_level: PredictionLevel,
@@ -159,17 +159,14 @@ fn execute_ranks(
             "Python Torch topology requires serial CPU training resources".into(),
         ));
     }
-    input.training_influence.validate_for_projection(
-        &projection,
-        input.request,
-        input.relations,
-    )?;
     let runtime_training_influence = TrainingInfluenceManifest::derive_for_projection(
         &projection,
         input.request,
         input.relations,
     )?;
-    if input.training_influence != &runtime_training_influence {
+    let declared = input.training_influence;
+    if let Some(declared) = declared.filter(|declared| **declared != *runtime_training_influence) {
+        declared.validate_for_projection(&projection, input.request, input.relations)?;
         return Err(DagMlError::RuntimeValidation(
             "native training influence manifest does not match runtime-derived evidence"
                 .to_string(),
@@ -249,8 +246,7 @@ fn execute_ranks(
             .choices
             .values()
             .any(|choice| !choice.param_overrides.is_empty())
-    }) && !input
-        .training_influence
+    }) && !runtime_training_influence
         .entries
         .iter()
         .any(|entry| entry.kind == TrainingInfluenceKind::HpoSelection)
@@ -483,7 +479,7 @@ fn execute_ranks(
             controllers: input.controllers,
             data_provider: input.data_provider,
             relations: input.relations,
-            training_influence: input.training_influence,
+            training_influence: None,
             artifact_store: &mut artifacts,
             warnings: Vec::new(),
             diagnostics: input.diagnostics.clone(),
@@ -924,7 +920,7 @@ fn complete_rank(
     lineage.sort_by(|left, right| left.record_id.cmp(&right.record_id));
 
     let effective_plan_fingerprint =
-        tcv1_fingerprint(&effective_plan, "training outcome effective plan")?;
+        signature(&effective_plan, &[], "training outcome effective plan")?;
     let parameter_patches =
         merge_training_parameter_patches(&request.parameter_patches, &selected_variant)?;
     // Derive the honest replayable phases from the *full effective predictor
@@ -1098,7 +1094,7 @@ fn complete_rank(
         let key = crate::metrics::FOLD_WEIGHTS.to_string();
         outcome.diagnostics.insert(key, weights);
     }
-    outcome = stabilize_training_outcome_for_tcv1(outcome)?;
+    outcome = outcome.signed()?;
     let selected = &outcome.selected_variant_id;
     let mut fold_predictions = selection.selection.variant_validation_predictions;
     fold_predictions.retain(|variant| variant.variant_id != *selected);
@@ -1114,57 +1110,6 @@ fn complete_rank(
     Ok((outcome, without_refit.into_inner()))
 }
 
-pub(crate) fn stabilize_training_outcome_for_tcv1(
-    mut outcome: TrainingOutcome,
-) -> Result<TrainingOutcome> {
-    // TCV1 signs the lexical JSON number token, whereas serde first parses a
-    // metric into binary64 and may subsequently select a different shortest
-    // spelling for that same value. Sign only the fixed point that a strict
-    // reader will itself obtain after deserialize/serialize; otherwise a newly
-    // produced package can fail its own `TrainingOutcome::from_json` boundary.
-    outcome.outcome_fingerprint = zero_fingerprint();
-    let states = outcome.execution_bundle.states();
-    for _ in 0..8 {
-        // The predictions of every variant are in the outcome and in its text: one at a time.
-        let json = without_states(|| serde_json::to_string(&outcome))?;
-        drop(outcome);
-        let mut normalized = serde_json::from_str::<TrainingOutcome>(&json)?;
-        normalized.outcome_fingerprint = zero_fingerprint();
-        if let Some(calibration) = normalized.conformal_calibration.as_mut() {
-            // A nested conformal record has its own TCV1 self-fingerprint.
-            // Outcome normalization can canonicalize its binary64 lexical
-            // representation, so re-sign it before emitting the enclosing
-            // outcome and refresh the matching bundle reference atomically.
-            calibration.calibration_fingerprint = calibration.compute_fingerprint()?;
-            normalized.execution_bundle.conformal_calibration = Some(calibration.reference()?);
-        }
-        let normalized_json = without_states(|| serde_json::to_string(&normalized))?;
-        if json != normalized_json {
-            outcome = normalized;
-            continue;
-        }
-        drop(json);
-        let signed = parse_typed_json(&normalized_json).map_err(|error| {
-            DagMlError::CampaignValidation(format!(
-                "training outcome is not strict TCV1 JSON after normalization: {error}"
-            ))
-        })?;
-        drop(normalized_json);
-        normalized.outcome_fingerprint =
-            training_outcome_fingerprint(signed).map_err(|error| {
-                DagMlError::CampaignValidation(format!(
-                    "training outcome TCV1 fingerprint failed after normalization: {error}"
-                ))
-            })?;
-        normalized.execution_bundle.attach_states(&states);
-        // The fixed point above is the exact text that the fingerprint covers.
-        normalized.validate_content(|_| true)?;
-        return Ok(normalized);
-    }
-    Err(DagMlError::CampaignValidation(
-        "training outcome TCV1 JSON did not reach a serde canonical fixed point".to_string(),
-    ))
-}
 
 fn zero_fingerprint() -> String {
     "0".repeat(64)

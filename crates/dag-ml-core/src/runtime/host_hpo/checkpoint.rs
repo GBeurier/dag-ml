@@ -32,7 +32,7 @@ pub fn prepare_host_hpo_checkpoint(
         objective_fingerprint: host_hpo_objective_fingerprint(request)?,
         graph_fingerprint: plan.graph_fingerprint.clone(),
         controller_fingerprint: plan.controller_fingerprint.clone(),
-        campaign_fingerprint: stable_json_fingerprint(&plan.campaign)?,
+        campaign_fingerprint: plan.campaign.fingerprint()?,
         fold_set_fingerprint: stable_json_fingerprint(&plan.fold_set)?,
         data_fingerprint: options.data_fingerprint.clone(),
         structural_catalogue_fingerprint: request

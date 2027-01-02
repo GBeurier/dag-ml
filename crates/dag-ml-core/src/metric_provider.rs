@@ -6,8 +6,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::aggregation::PredictionUnitId;
+use crate::canonical::signature;
 use crate::criteria::{
-    builtin_metric_spec, fingerprint_without, validate_fingerprint, validate_token, CriterionInput,
+    builtin_metric_spec, validate_fingerprint, validate_token, CriterionInput,
     ImplementationCapability, ImplementationDescriptor, ImplementationSemanticKind,
     LearningTaskKind, MetricDecomposition, MetricReduction, MetricReference, PortabilityClass,
     ReplayabilityClass,
@@ -151,10 +152,8 @@ impl MetricEvaluationTask {
             group_ids,
             task_fingerprint: String::new(),
         };
-        task.task_fingerprint = task.compute_fingerprint()?;
-        // This owned task cannot change between minting the fingerprint and these
-        // checks. Public validation still recomputes fingerprints for caller data.
         task.validate_fields()?;
+        task.task_fingerprint = task.compute_fingerprint()?;
         Ok(task)
     }
 
@@ -169,7 +168,7 @@ impl MetricEvaluationTask {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        fingerprint_without(self, "task_fingerprint", "metric evaluation task")
+        signature(self, &["task_fingerprint"], "metric evaluation task")
     }
 
     // The token is private, short-lived and owns only an immutable borrow.
@@ -308,10 +307,7 @@ impl MetricEvaluationResult {
         task: &MetricEvaluationTask,
         values: Vec<MetricEvaluationValue>,
     ) -> Result<Self> {
-        let mut result = Self::unvalidated_for_task(task, values);
-        result.result_fingerprint = result.compute_fingerprint()?;
-        result.validate_against(task)?;
-        Ok(result)
+        Self::for_validated_task(task.validated()?, values)
     }
 
     fn for_validated_task(
@@ -319,8 +315,8 @@ impl MetricEvaluationResult {
         values: Vec<MetricEvaluationValue>,
     ) -> Result<Self> {
         let mut result = Self::unvalidated_for_task(task.task, values);
+        result.validate_fields(task)?;
         result.result_fingerprint = result.compute_fingerprint()?;
-        result.validate_against_validated(task)?;
         Ok(result)
     }
 
@@ -335,14 +331,14 @@ impl MetricEvaluationResult {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        fingerprint_without(self, "result_fingerprint", "metric evaluation result")
+        signature(self, &["result_fingerprint"], "metric evaluation result")
     }
 
     pub fn validate_against(&self, task: &MetricEvaluationTask) -> Result<()> {
         self.validate_against_validated(task.validated()?)
     }
 
-    fn validate_against_validated(&self, validated: ValidatedMetricTask<'_>) -> Result<()> {
+    fn validate_fields(&self, validated: ValidatedMetricTask<'_>) -> Result<()> {
         let task = validated.task;
         if self.schema_version != METRIC_EVALUATION_RESULT_SCHEMA_VERSION {
             return result_error(format!(
@@ -368,7 +364,11 @@ impl MetricEvaluationResult {
         if self.values.iter().any(|value| !value.value.is_finite()) {
             return result_error("metric provider returned a non-finite value");
         }
-        validate_result_coverage(self, task)?;
+        validate_result_coverage(self, task)
+    }
+
+    fn validate_against_validated(&self, validated: ValidatedMetricTask<'_>) -> Result<()> {
+        self.validate_fields(validated)?;
         validate_fingerprint("metric evaluation result", &self.result_fingerprint)
             .map_err(|error| DagMlError::RuntimeValidation(error.to_string()))?;
         let expected = self.compute_fingerprint()?;

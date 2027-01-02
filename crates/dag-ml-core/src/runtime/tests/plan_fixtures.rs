@@ -162,31 +162,34 @@ pub(super) fn observation_prediction_runtime_plan() -> ExecutionPlan {
             controller_id: None,
             leakage_policy: Default::default(),
             params: BTreeMap::new(),
-            fold_set: Some(FoldSet {
-                id: "folds:single".to_string(),
-                sample_ids: vec![
-                    SampleId::new("sample:1").unwrap(),
-                    SampleId::new("sample:2").unwrap(),
-                ],
-                folds: vec![
-                    FoldAssignment {
-                        fold_id: FoldId::new("fold:0").unwrap(),
-                        train_sample_ids: vec![SampleId::new("sample:2").unwrap()],
-                        validation_sample_ids: vec![SampleId::new("sample:1").unwrap()],
-                        metadata: BTreeMap::new(),
-                    },
-                    FoldAssignment {
-                        fold_id: FoldId::new("fold:1").unwrap(),
-                        train_sample_ids: vec![SampleId::new("sample:1").unwrap()],
-                        validation_sample_ids: vec![SampleId::new("sample:2").unwrap()],
-                        metadata: BTreeMap::new(),
-                    },
-                ],
-                sample_groups: BTreeMap::new(),
-                partition_mode: FoldPartitionMode::Partition,
-                train_exclusion: FoldTrainExclusion::Relations,
-                target_missing_sample_ids: Vec::new(),
-            }),
+            fold_set: Some(
+                FoldSet {
+                    id: "folds:single".to_string(),
+                    sample_ids: vec![
+                        SampleId::new("sample:1").unwrap(),
+                        SampleId::new("sample:2").unwrap(),
+                    ],
+                    folds: vec![
+                        FoldAssignment {
+                            fold_id: FoldId::new("fold:0").unwrap(),
+                            train_sample_ids: vec![SampleId::new("sample:2").unwrap()],
+                            validation_sample_ids: vec![SampleId::new("sample:1").unwrap()],
+                            metadata: BTreeMap::new(),
+                        },
+                        FoldAssignment {
+                            fold_id: FoldId::new("fold:1").unwrap(),
+                            train_sample_ids: vec![SampleId::new("sample:1").unwrap()],
+                            validation_sample_ids: vec![SampleId::new("sample:2").unwrap()],
+                            metadata: BTreeMap::new(),
+                        },
+                    ],
+                    sample_groups: BTreeMap::new(),
+                    partition_mode: FoldPartitionMode::Partition,
+                    train_exclusion: FoldTrainExclusion::Relations,
+                    target_missing_sample_ids: Vec::new(),
+                }
+                .into(),
+            ),
         }),
         generation: Default::default(),
         shape_plans,
@@ -287,40 +290,43 @@ pub(super) fn live_group_oof_runtime_plan() -> ExecutionPlan {
             controller_id: None,
             leakage_policy,
             params: BTreeMap::new(),
-            fold_set: Some(FoldSet {
-                id: "folds:live.group.oof".to_string(),
-                sample_ids: vec![
-                    SampleId::new("sample:1").unwrap(),
-                    SampleId::new("sample:2").unwrap(),
-                ],
-                folds: vec![
-                    FoldAssignment {
-                        fold_id: FoldId::new("fold:0").unwrap(),
-                        train_sample_ids: vec![SampleId::new("sample:2").unwrap()],
-                        validation_sample_ids: vec![SampleId::new("sample:1").unwrap()],
-                        metadata: BTreeMap::new(),
-                    },
-                    FoldAssignment {
-                        fold_id: FoldId::new("fold:1").unwrap(),
-                        train_sample_ids: vec![SampleId::new("sample:1").unwrap()],
-                        validation_sample_ids: vec![SampleId::new("sample:2").unwrap()],
-                        metadata: BTreeMap::new(),
-                    },
-                ],
-                sample_groups: BTreeMap::from([
-                    (
+            fold_set: Some(
+                FoldSet {
+                    id: "folds:live.group.oof".to_string(),
+                    sample_ids: vec![
                         SampleId::new("sample:1").unwrap(),
-                        GroupId::new("plant.A").unwrap(),
-                    ),
-                    (
                         SampleId::new("sample:2").unwrap(),
-                        GroupId::new("plant.B").unwrap(),
-                    ),
-                ]),
-                partition_mode: FoldPartitionMode::Partition,
-                train_exclusion: FoldTrainExclusion::Relations,
-                target_missing_sample_ids: Vec::new(),
-            }),
+                    ],
+                    folds: vec![
+                        FoldAssignment {
+                            fold_id: FoldId::new("fold:0").unwrap(),
+                            train_sample_ids: vec![SampleId::new("sample:2").unwrap()],
+                            validation_sample_ids: vec![SampleId::new("sample:1").unwrap()],
+                            metadata: BTreeMap::new(),
+                        },
+                        FoldAssignment {
+                            fold_id: FoldId::new("fold:1").unwrap(),
+                            train_sample_ids: vec![SampleId::new("sample:1").unwrap()],
+                            validation_sample_ids: vec![SampleId::new("sample:2").unwrap()],
+                            metadata: BTreeMap::new(),
+                        },
+                    ],
+                    sample_groups: BTreeMap::from([
+                        (
+                            SampleId::new("sample:1").unwrap(),
+                            GroupId::new("plant.A").unwrap(),
+                        ),
+                        (
+                            SampleId::new("sample:2").unwrap(),
+                            GroupId::new("plant.B").unwrap(),
+                        ),
+                    ]),
+                    partition_mode: FoldPartitionMode::Partition,
+                    train_exclusion: FoldTrainExclusion::Relations,
+                    target_missing_sample_ids: Vec::new(),
+                }
+                .into(),
+            ),
         }),
         generation: Default::default(),
         shape_plans: BTreeMap::from([(base_id.clone(), shape_plan)]),
@@ -890,7 +896,7 @@ pub(super) fn grouped_oof_campaign(fold_set: FoldSet) -> CampaignSpec {
             controller_id: None,
             leakage_policy,
             params: BTreeMap::new(),
-            fold_set: Some(fold_set),
+            fold_set: Some(fold_set.into()),
         }),
         generation: Default::default(),
         shape_plans: BTreeMap::new(),
@@ -935,7 +941,7 @@ pub(super) fn oof_edge_campaign() -> CampaignSpec {
             controller_id: None,
             leakage_policy: Default::default(),
             params: BTreeMap::new(),
-            fold_set: Some(two_fold_set()),
+            fold_set: Some(two_fold_set().into()),
         }),
         generation: Default::default(),
         shape_plans: BTreeMap::new(),
@@ -959,7 +965,7 @@ pub(super) fn parallel_stress_campaign() -> CampaignSpec {
             controller_id: None,
             leakage_policy: Default::default(),
             params: BTreeMap::new(),
-            fold_set: Some(three_fold_stress_set()),
+            fold_set: Some(three_fold_stress_set().into()),
         }),
         generation: GenerationSpec {
             strategy: GenerationStrategy::Cartesian,

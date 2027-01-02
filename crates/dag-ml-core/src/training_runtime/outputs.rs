@@ -62,10 +62,7 @@ fn bind_training_outputs(
     } else {
         fit_cv_results
     };
-    let aggregation_fingerprint = tcv1_fingerprint(
-        &plan.campaign.aggregation_policy,
-        "training output aggregation policy",
-    )?;
+    let aggregation_fingerprint = signature(&plan.campaign.aggregation_policy, &[], "training output aggregation policy")?;
     let mut bound = Vec::with_capacity(outputs.len());
     for output in outputs {
         let mut binding = OutputBinding {

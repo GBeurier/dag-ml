@@ -216,7 +216,7 @@ pub(crate) fn closure_predict_replayable(
 }
 
 fn validate_influence_against_closure(
-    influence: &TrainingInfluenceManifest,
+    influence: &Shared<TrainingInfluenceManifest>,
     plan: &ExecutionPlan,
     closure: &BTreeSet<NodeId>,
 ) -> Result<()> {

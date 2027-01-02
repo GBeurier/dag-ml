@@ -238,7 +238,7 @@ fn execute_training_json_impl(
         controllers: &controllers,
         data_provider: &provider,
         relations: &relations,
-        training_influence: &influence,
+        training_influence: Some(&influence),
         artifact_store: &mut store,
         warnings: Vec::new(),
         diagnostics: BTreeMap::new(),

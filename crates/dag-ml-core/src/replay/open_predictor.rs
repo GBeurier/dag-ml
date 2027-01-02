@@ -254,7 +254,7 @@ where
             diagnostics,
             outcome_fingerprint: zero_fingerprint(),
         };
-        let outcome = stabilize_training_replay_outcome_for_tcv1(outcome)?;
+        let outcome = outcome.signed()?;
         finish_current_row_check(outcome.validate_against_package_current_cohort(
             package,
             request,

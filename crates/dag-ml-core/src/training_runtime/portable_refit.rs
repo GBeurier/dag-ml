@@ -9,7 +9,7 @@ pub struct PortableFullRefitExecutionInput<'a> {
     pub target_training_request: &'a TrainingRequest,
     pub target_training_request_fingerprint: String,
     pub target_data_identities: &'a [TrainingDataIdentity],
-    pub target_training_influence: &'a TrainingInfluenceManifest,
+    pub target_training_influence: &'a Shared<TrainingInfluenceManifest>,
     pub run_id: RunId,
     pub controllers: &'a RuntimeControllerRegistry,
     pub data_provider: &'a dyn RuntimeDataProvider,
@@ -35,11 +35,7 @@ pub struct PortableRefitExecutionBundleV3 {
 
 impl PortableRefitExecutionBundleV3 {
     pub fn compute_fingerprint(&self) -> Result<String> {
-        tcv1_fingerprint_without(
-            self,
-            "bundle_fingerprint",
-            "portable refit execution bundle V3",
-        )
+        signature(self, &["bundle_fingerprint"], "portable refit execution bundle V3")
     }
 
     pub fn validate(
@@ -66,7 +62,7 @@ impl PortableRefitExecutionBundleV3 {
         )?;
         validate_sha256("portable refit execution bundle", &self.bundle_fingerprint)?;
         if self.effective_plan_fingerprint
-            != tcv1_fingerprint(effective_plan, "portable refit execution bundle plan")?
+            != signature(effective_plan, &[], "portable refit execution bundle plan")?
         {
             return contract_error(
                 "portable refit execution bundle does not exactly bind its effective plan"
@@ -228,14 +224,14 @@ pub struct PortableRefitOutcomeV3 {
     pub output_bindings: Vec<OutputBinding>,
     pub predictor_node_ids: Vec<NodeId>,
     pub data_identities: Vec<TrainingDataIdentity>,
-    pub training_influence: TrainingInfluenceManifest,
+    pub training_influence: Shared<TrainingInfluenceManifest>,
     pub execution_bundle: PortableRefitExecutionBundleV3,
     pub outcome_fingerprint: String,
 }
 
 impl PortableRefitOutcomeV3 {
     pub fn compute_fingerprint(&self) -> Result<String> {
-        tcv1_fingerprint_without(self, "outcome_fingerprint", "portable refit outcome V3")
+        signature(self, &["outcome_fingerprint"], "portable refit outcome V3")
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -293,10 +289,7 @@ impl PortableRefitOutcomeV3 {
         )?;
         validate_sha256("portable refit outcome", &self.outcome_fingerprint)?;
         if self.effective_plan_fingerprint
-            != tcv1_fingerprint(
-                &self.effective_plan,
-                "portable refit outcome effective plan",
-            )?
+            != signature(&self.effective_plan, &[], "portable refit outcome effective plan")?
         {
             return contract_error(
                 "portable refit outcome effective plan fingerprint does not match its content"
@@ -370,10 +363,7 @@ impl PortableRefitOutcomeV3 {
             identity.validate()?;
         }
         self.training_influence.validate()?;
-        if tcv1_fingerprint(
-            &self.data_identities,
-            "portable refit outcome data identities",
-        )? != self.provenance.target_data_identities_fingerprint
+        if signature(&self.data_identities, &[], "portable refit outcome data identities")? != self.provenance.target_data_identities_fingerprint
             || self.training_influence.manifest_fingerprint
                 != self.provenance.target_training_influence_fingerprint
             || self.training_influence.relation_fingerprint
@@ -424,7 +414,7 @@ pub struct PortableRefitPackageV3 {
 
 impl PortableRefitPackageV3 {
     pub fn compute_fingerprint(&self) -> Result<String> {
-        tcv1_fingerprint_without(self, "package_fingerprint", "portable refit package V3")
+        signature(self, &["package_fingerprint"], "portable refit package V3")
     }
 
     pub fn from_json(json: &str) -> Result<Self> {
@@ -497,7 +487,7 @@ pub struct PortableRefitPackageV3BuildInput<'a> {
     pub target_plan: &'a ExecutionPlan,
     pub target_training_request: &'a TrainingRequest,
     pub target_data_identities: &'a [TrainingDataIdentity],
-    pub target_training_influence: &'a TrainingInfluenceManifest,
+    pub target_training_influence: &'a Shared<TrainingInfluenceManifest>,
     pub execution: &'a PortableFullRefitExecution,
 }
 
@@ -563,10 +553,7 @@ pub fn build_portable_refit_package_v3(
     let mut bundle = PortableRefitExecutionBundleV3 {
         schema_version: PORTABLE_REFIT_EXECUTION_BUNDLE_V3_SCHEMA_VERSION,
         bundle_id: input.bundle_id,
-        effective_plan_fingerprint: tcv1_fingerprint(
-            input.target_plan,
-            "portable refit package V3 effective plan",
-        )?,
+        effective_plan_fingerprint: signature(input.target_plan, &[], "portable refit package V3 effective plan")?,
         selected_variant_id: input.recipe.selected_variant_id.clone(),
         refit_artifacts,
         raw_artifact_payloads: input.execution.raw_artifact_payloads.clone(),
@@ -718,10 +705,7 @@ pub fn validate_portable_refit_target_plan(
         .map(|(node_id, node)| (node_id.clone(), node.params.clone()))
         .collect::<BTreeMap<_, _>>();
     if selected_variant.fingerprint != recipe.selected_variant_fingerprint
-        || tcv1_fingerprint(
-            &(selected_variant.fingerprint.clone(), selected_parameters),
-            "portable refit selected parameter projection",
-        )? != recipe.selected_parameter_projection_fingerprint
+        || signature(&(selected_variant.fingerprint.clone(), selected_parameters), &[], "portable refit selected parameter projection")? != recipe.selected_parameter_projection_fingerprint
     {
         return contract_error(
             "portable full refit target selected parameters do not match the parent recipe"
@@ -747,7 +731,7 @@ pub fn validate_portable_refit_target_plan(
         if node.controller_id != controller.controller_id
             || node.controller_version != controller.controller_version
             || node.controller_capabilities != controller.capabilities
-            || tcv1_fingerprint(manifest, "portable refit controller manifest")?
+            || signature(manifest, &[], "portable refit controller manifest")?
                 != controller.manifest_fingerprint
         {
             return contract_error(format!(

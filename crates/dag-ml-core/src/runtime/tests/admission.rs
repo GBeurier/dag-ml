@@ -105,7 +105,7 @@ fn admission_plan(
     campaign.leakage_policy = campaign_policy;
     let split = campaign.split_invocation.as_mut().unwrap();
     split.leakage_policy = split_policy;
-    split.fold_set = Some(folds);
+    split.fold_set = Some(folds.into());
     campaign.data_bindings = BTreeMap::from([(model, vec![binding])]);
     let plan = build_execution_plan(
         "plan:admission",

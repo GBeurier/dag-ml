@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::canonical::parse_typed_json;
+use crate::canonical::{parse_typed_json, signature};
 use crate::conformal::{
     apply_split_absolute_residual, finite_sample_conformal_rank, split_absolute_residual_quantiles,
     ConformalMultiTargetPolicy, ConformalSmallSamplePolicy, RegressionConformalInterval,
@@ -250,14 +250,11 @@ impl ConformalPresentationV1 {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        let json = serde_json::to_string(self)?;
-        parse_typed_json(&json)
-            .and_then(|value| value.fingerprint_without("presentation_fingerprint"))
-            .map_err(|error| {
-                DagMlError::RuntimeValidation(format!(
-                    "conformal presentation is outside strict TCV1 JSON: {error}"
-                ))
-            })
+        signature(
+            self,
+            &["presentation_fingerprint"],
+            "conformal presentation",
+        )
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -377,14 +374,11 @@ impl ConformalPresentationV2 {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        let json = serde_json::to_string(self)?;
-        parse_typed_json(&json)
-            .and_then(|value| value.fingerprint_without("presentation_fingerprint"))
-            .map_err(|error| {
-                DagMlError::RuntimeValidation(format!(
-                    "conformal presentation V2 is outside strict TCV1 JSON: {error}"
-                ))
-            })
+        signature(
+            self,
+            &["presentation_fingerprint"],
+            "conformal presentation V2",
+        )
     }
 
     /// Validate the self-contained ordered identities, dimensions, guarantee,
@@ -867,7 +861,7 @@ impl ConformalCalibration {
         .map_err(|error| {
             DagMlError::RuntimeValidation(format!("conformal calibration failed: {error}"))
         })?;
-        let calibration = Self {
+        let mut calibration = Self {
             schema_version: CONFORMAL_RUNTIME_SCHEMA_VERSION,
             binding_id: binding_id.into(),
             target_names,
@@ -879,7 +873,9 @@ impl ConformalCalibration {
             context,
             calibration_fingerprint: String::new(),
         };
-        stabilize_calibration_for_tcv1(calibration)
+        calibration.calibration_fingerprint = calibration.compute_fingerprint()?;
+        calibration.validate()?;
+        Ok(calibration)
     }
 
     pub fn reference(&self) -> Result<ConformalCalibrationRef> {
@@ -892,7 +888,7 @@ impl ConformalCalibration {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        fingerprint_without(self, "calibration_fingerprint", "conformal calibration")
+        signature(self, &["calibration_fingerprint"], "conformal calibration")
     }
 
     pub fn from_json(json: &str) -> Result<Self> {
@@ -1012,7 +1008,11 @@ impl ConformalCalibration {
 
 impl ConformalCalibrationContext {
     pub fn compute_fingerprint(&self) -> Result<String> {
-        fingerprint_without(self, "context_fingerprint", "conformal calibration context")
+        signature(
+            self,
+            &["context_fingerprint"],
+            "conformal calibration context",
+        )
     }
 
     pub fn validate_for_truth(
@@ -1067,7 +1067,11 @@ impl ConformalCalibrationContext {
 
 impl ConformalCalibrationCohort {
     pub fn compute_fingerprint(&self) -> Result<String> {
-        fingerprint_without(self, "manifest_fingerprint", "conformal calibration cohort")
+        signature(
+            self,
+            &["manifest_fingerprint"],
+            "conformal calibration cohort",
+        )
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -1187,59 +1191,14 @@ fn validate_unique_samples(sample_ids: &[SampleId]) -> Result<()> {
     Ok(())
 }
 
-fn fingerprint_without<T: Serialize>(value: &T, field: &str, label: &str) -> Result<String> {
-    let json = serde_json::to_string(value)?;
-    parse_typed_json(&json)
-        .and_then(|typed| typed.fingerprint_without(field))
-        .map_err(|error| DagMlError::RuntimeValidation(format!("{label} is outside TCV1: {error}")))
-}
-
-fn stabilize_calibration_for_tcv1(
-    mut calibration: ConformalCalibration,
-) -> Result<ConformalCalibration> {
-    // TCV1 fingerprints the lexical binary64 token.  A radius produced by
-    // native arithmetic can need one serde round-trip before that token is the
-    // same one a strict JSON reader will observe.  Sign only that fixed point;
-    // otherwise a newly created calibration can reject its own serialized form.
-    calibration.calibration_fingerprint = "0".repeat(64);
-    for _ in 0..8 {
-        let json = serde_json::to_string(&calibration)?;
-        let before = parse_typed_json(&json).map_err(|error| {
-            DagMlError::RuntimeValidation(format!(
-                "conformal calibration is outside TCV1 while normalizing: {error}"
-            ))
-        })?;
-        let mut normalized = serde_json::from_str::<ConformalCalibration>(&json)?;
-        normalized.calibration_fingerprint = "0".repeat(64);
-        let normalized_json = serde_json::to_string(&normalized)?;
-        let after = parse_typed_json(&normalized_json).map_err(|error| {
-            DagMlError::RuntimeValidation(format!(
-                "conformal calibration is outside TCV1 after normalization: {error}"
-            ))
-        })?;
-        if before != after {
-            calibration = normalized;
-            continue;
-        }
-        normalized.calibration_fingerprint = after
-            .fingerprint_without("calibration_fingerprint")
-            .map_err(|error| {
-            DagMlError::RuntimeValidation(format!(
-                "conformal calibration TCV1 fingerprint failed after normalization: {error}"
-            ))
-        })?;
-        let signed_json = serde_json::to_string(&normalized)?;
-        return ConformalCalibration::from_json(&signed_json);
-    }
-    Err(DagMlError::RuntimeValidation(
-        "conformal calibration TCV1 JSON did not reach a serde canonical fixed point".to_string(),
-    ))
-}
-
 /// Bind a validated point prediction to its content independently of its local ID.
 pub fn point_prediction_fingerprint_for_runtime(predictions: &PredictionBlock) -> Result<String> {
     predictions.validate_content()?;
-    fingerprint_without(predictions, "prediction_id", "conformal point prediction")
+    signature(
+        predictions,
+        &["prediction_id"],
+        "conformal point prediction",
+    )
 }
 
 fn validate_sha256(value: &str) -> Result<()> {

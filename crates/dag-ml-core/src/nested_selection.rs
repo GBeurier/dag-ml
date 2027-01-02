@@ -815,7 +815,7 @@ impl NestedSelectionRequest {
             controller_id: None,
             leakage_policy: Default::default(),
             params: BTreeMap::new(),
-            fold_set: Some(fold_set),
+            fold_set: Some(fold_set.into()),
         });
         build_execution_plan(
             format!("plan:{}:{}", self.id, candidate.candidate_id),

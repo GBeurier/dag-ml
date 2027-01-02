@@ -314,7 +314,9 @@ reaches the controller as it is. `count` keeps the first choices, and
 `_sample_` is an even grid that includes both ends; the ordered template
 (`ordered-python-v1`, CLI `expand-template`) draws random values instead.
 Consecutive `branch` steps of transforms are nested, the first one varying
-slowest, and `{"branch": {"_or_": [...]}}` has one branch per choice.
+slowest, and `{"branch": {"_or_": [...]}}` has one branch per choice. Until a
+merge, the steps after a `branch` are copied at the end of each of its lists.
+The copies of one step have the same `dsl_shared_model_path` in their metadata.
 A compatibility `branch` value is a list of branches, a `{"branches": [...]}`
 object holding only that list, or an object whose every key names a branch.
 The `mode`, `selector` and `metadata` step options are read beside `branch`;

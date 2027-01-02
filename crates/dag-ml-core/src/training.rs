@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::bundle::{bundle_prediction_requirement_key, ExecutionBundle, RefitArtifactRecord};
-use crate::canonical::parse_typed_json;
+use crate::canonical::{parse_typed_json, portable_signature, signature};
 use crate::conformal_runtime::ConformalCalibration;
 use crate::controller::{
     ArtifactPolicy, ControllerCapability, ControllerFitScope, ControllerManifest,
@@ -31,7 +31,9 @@ use crate::policy::PredictionLevel;
 use crate::relation::{EntityUnitLevel, Relations};
 use crate::replay::{replay_request_from_outcome, TrainingReplayOutcome};
 use crate::selection::{RefitStrategy, SelectionPolicy};
-use crate::state_bytes::{signed_form, without_states, StatesBeside};
+use crate::state_bytes::{signed_form, StatesBeside};
+use crate::Shared;
+use dag_ml_data_core::Check;
 
 pub const TRAINING_REQUEST_SCHEMA_VERSION: u32 = 1;
 pub const TRAINING_REQUEST_SCHEMA_ID: &str =
@@ -492,7 +494,7 @@ impl TrainingDataIdentity {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        tcv1_fingerprint_without(self, "identity_fingerprint", "training data identity")
+        signature(self, &["identity_fingerprint"], "training data identity")
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -651,7 +653,7 @@ impl ParameterProjection {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        tcv1_fingerprint_without(self, "projection_fingerprint", "parameter projection")
+        signature(self, &["projection_fingerprint"], "parameter projection")
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -746,7 +748,7 @@ pub fn project_parameter_patches(
             })?;
         }
     }
-    let patches_fingerprint = tcv1_fingerprint(patches, "parameter patches")?;
+    let patches_fingerprint = signature(patches, &[], "parameter patches")?;
     let mut projection = ParameterProjection {
         schema_version: PARAMETER_PROJECTION_SCHEMA_VERSION,
         nodes,
@@ -821,16 +823,32 @@ pub struct TrainingInfluenceManifest {
     pub manifest_fingerprint: String,
 }
 
+impl Check for TrainingInfluenceManifest {
+    type Error = DagMlError;
+
+    fn check(&self) -> Result<()> {
+        self.validate()
+    }
+
+    fn compute_fingerprint(&self) -> Result<String> {
+        self.compute_fingerprint()
+    }
+}
+
 impl TrainingInfluenceManifest {
     pub fn compute_fingerprint(&self) -> Result<String> {
-        tcv1_fingerprint_without(self, "manifest_fingerprint", "training influence manifest")
+        signature(
+            self,
+            &["manifest_fingerprint"],
+            "training influence manifest",
+        )
     }
 
     pub fn derive_for_projection(
         projection: &TrainingContractProjection,
         request: &TrainingRequest,
         relations: &Relations,
-    ) -> Result<Self> {
+    ) -> Result<Shared<Self>> {
         projection.validate()?;
         relations.validate()?;
         let relation_fingerprint = relations.fingerprint()?;
@@ -868,7 +886,8 @@ impl TrainingInfluenceManifest {
             manifest_fingerprint: zero_fingerprint(),
         };
         manifest.manifest_fingerprint = manifest.compute_fingerprint()?;
-        manifest.validate_for_projection(projection, request, relations)?;
+        let manifest = Shared::from(manifest);
+        manifest.validate()?;
         Ok(manifest)
     }
 
@@ -1012,7 +1031,7 @@ pub struct TrainingRequest {
     pub request_id: String,
     pub plan_id: String,
     pub graph: GraphSpec,
-    pub campaign: CampaignSpec,
+    pub campaign: Shared<CampaignSpec>,
     pub controller_manifests: Vec<ControllerManifest>,
     pub data_identities: Vec<TrainingDataIdentity>,
     pub parameter_patches: Vec<ParameterPatch>,
@@ -1325,7 +1344,7 @@ impl TrainingRequest {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        tcv1_fingerprint_without(self, "request_fingerprint", "training request")
+        signature(self, &["request_fingerprint"], "training request")
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -1488,7 +1507,7 @@ impl CacheNamespace {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        tcv1_fingerprint_without(self, "namespace_fingerprint", "cache namespace")
+        signature(self, &["namespace_fingerprint"], "cache namespace")
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -1582,7 +1601,7 @@ pub struct OutputBinding {
 
 impl OutputBinding {
     pub fn compute_fingerprint(&self) -> Result<String> {
-        tcv1_fingerprint_without(self, "binding_fingerprint", "output binding")
+        signature(self, &["binding_fingerprint"], "output binding")
     }
 
     pub fn validate(&self, graph: &GraphSpec) -> Result<()> {
@@ -1646,14 +1665,14 @@ impl OutputBinding {
 #[serde(deny_unknown_fields)]
 pub struct PredictorTemplate {
     pub graph: GraphSpec,
-    pub campaign: CampaignSpec,
+    pub campaign: Shared<CampaignSpec>,
     pub controller_manifests: BTreeMap<crate::ids::ControllerId, ControllerManifest>,
     pub template_fingerprint: String,
 }
 
 impl PredictorTemplate {
     pub fn compute_fingerprint(&self) -> Result<String> {
-        tcv1_fingerprint_without(self, "template_fingerprint", "predictor template")
+        signature(self, &["template_fingerprint"], "predictor template")
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -1828,7 +1847,7 @@ pub struct PortableRefitRecipe {
 
 impl PortableRefitRecipe {
     pub fn compute_fingerprint(&self) -> Result<String> {
-        tcv1_fingerprint_without(self, "recipe_fingerprint", "portable refit recipe")
+        signature(self, &["recipe_fingerprint"], "portable refit recipe")
     }
 
     pub fn from_json(json: &str) -> Result<Self> {
@@ -1970,8 +1989,9 @@ impl PortableRefitRecipe {
             .iter()
             .map(|(node_id, node)| (node_id.clone(), node.params.clone()))
             .collect::<BTreeMap<_, _>>();
-        let selected_parameter_projection_fingerprint = tcv1_fingerprint(
+        let selected_parameter_projection_fingerprint = signature(
             &(selected_variant.fingerprint.clone(), selected_parameters),
+            &[],
             "portable refit selected parameter projection",
         )?;
         let mut target_binding_fingerprints = package
@@ -1988,8 +2008,11 @@ impl PortableRefitRecipe {
                 "portable full refit package has duplicate output binding fingerprints".to_string(),
             );
         }
-        let target_schema_fingerprint =
-            tcv1_fingerprint(&package.output_bindings, "portable refit target schema")?;
+        let target_schema_fingerprint = signature(
+            &package.output_bindings,
+            &[],
+            "portable refit target schema",
+        )?;
         let mut controllers = Vec::with_capacity(package.predictor_node_ids.len());
         for node_id in &package.predictor_node_ids {
             let node = package.effective_plan.node_plans.get(node_id).ok_or_else(|| {
@@ -2018,8 +2041,9 @@ impl PortableRefitRecipe {
                 node_id: node_id.clone(),
                 controller_id: node.controller_id.clone(),
                 controller_version: node.controller_version.clone(),
-                manifest_fingerprint: tcv1_fingerprint(
+                manifest_fingerprint: signature(
                     manifest,
+                    &[],
                     "portable refit controller manifest",
                 )?,
                 capabilities: node.controller_capabilities.clone(),
@@ -2086,14 +2110,18 @@ pub struct PortableRefitProvenance {
 
 impl PortableRefitProvenance {
     pub fn compute_fingerprint(&self) -> Result<String> {
-        tcv1_fingerprint_without(self, "provenance_fingerprint", "portable refit provenance")
+        signature(
+            self,
+            &["provenance_fingerprint"],
+            "portable refit provenance",
+        )
     }
 
     pub fn from_target_cohort(
         recipe: &PortableRefitRecipe,
         target_training_request_fingerprint: String,
         data_identities: &[TrainingDataIdentity],
-        training_influence: &TrainingInfluenceManifest,
+        training_influence: &Shared<TrainingInfluenceManifest>,
     ) -> Result<Self> {
         recipe.validate()?;
         if data_identities.is_empty()
@@ -2110,8 +2138,11 @@ impl PortableRefitProvenance {
             identity.validate()?;
         }
         training_influence.validate()?;
-        let target_data_identities_fingerprint =
-            tcv1_fingerprint(data_identities, "portable refit target data identities")?;
+        let target_data_identities_fingerprint = signature(
+            data_identities,
+            &[],
+            "portable refit target data identities",
+        )?;
         let target_relation_fingerprint = training_influence.relation_fingerprint.clone();
         if data_identities
             .iter()
@@ -2261,7 +2292,7 @@ pub struct PortablePredictorPackage {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run_output_bindings: Vec<OutputBinding>,
     pub predictor_node_ids: Vec<NodeId>,
-    pub training_influence: TrainingInfluenceManifest,
+    pub training_influence: Shared<TrainingInfluenceManifest>,
     pub data_identities: Vec<TrainingDataIdentity>,
     pub fitted_artifact_mode: FittedArtifactMode,
     pub artifact_bindings: Vec<PackageArtifactBinding>,
@@ -2367,7 +2398,7 @@ impl PortablePredictorPackage {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        tcv1_fingerprint_without(self, "package_fingerprint", "portable predictor package")
+        portable_signature(self, &["package_fingerprint"], "portable predictor package")
     }
 
     pub fn from_json(json: &str) -> Result<Self> {
@@ -2381,13 +2412,7 @@ impl PortablePredictorPackage {
                 "portable predictor package is outside strict TCV1: {error}"
             ))
         })?;
-        Self::read_signed(
-            typed,
-            || serde_json::from_str(json),
-            states,
-            |_| false,
-            None,
-        )
+        Self::read_signed(typed, || serde_json::from_str(json), states, None)
     }
 
     /// The same contract in a structured record whose JSON has already been decoded.
@@ -2405,7 +2430,6 @@ impl PortablePredictorPackage {
                     .or_else(|_| serde_json::from_slice(&serde_json::to_vec(value)?))
             },
             states,
-            |written| written == value,
             Some(&outcome.training_influence),
         )?;
         Ok((outcome, package))
@@ -2415,8 +2439,7 @@ impl PortablePredictorPackage {
         typed: crate::canonical::TypedCanonicalValue,
         read: impl FnOnce() -> serde_json::Result<Self>,
         states: &StatesBeside,
-        same: impl FnOnce(&serde_json::Value) -> bool,
-        verified_influence: Option<&TrainingInfluenceManifest>,
+        verified_influence: Option<&Shared<TrainingInfluenceManifest>>,
     ) -> Result<Self> {
         typed.require_version(
             "portable predictor package",
@@ -2437,7 +2460,8 @@ impl PortablePredictorPackage {
                     .to_string(),
             );
         }
-        package.validate_content(same, verified_influence)?;
+        package.validate_content(verified_influence)?;
+        package.verify_signature()?;
         Ok(package)
     }
 
@@ -2449,14 +2473,22 @@ impl PortablePredictorPackage {
                 PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION,
             );
         }
-        self.validate_content(|_| false, None)
+        self.validate_content(None)?;
+        self.verify_signature()
     }
 
-    // The original fingerprint covers the typed projection too when the two agree.
-    fn validate_content(
+    fn verify_signature(&self) -> Result<()> {
+        if self.package_fingerprint != self.compute_fingerprint()? {
+            return contract_error(
+                "portable predictor package fingerprint does not match TCV1 content".to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_content(
         &self,
-        same: impl FnOnce(&serde_json::Value) -> bool,
-        verified_influence: Option<&TrainingInfluenceManifest>,
+        verified_influence: Option<&Shared<TrainingInfluenceManifest>>,
     ) -> Result<()> {
         if self
             .effective_plan
@@ -2495,7 +2527,11 @@ impl PortablePredictorPackage {
             .validate_against_plan(&self.effective_plan)?;
         if let Some(state) = &self.execution_bundle.native_fold_hpo_state {
             if state.provenance.data_identities_fingerprint
-                != tcv1_fingerprint(&self.data_identities, "fold HPO package data identities")?
+                != signature(
+                    &self.data_identities,
+                    &[],
+                    "fold HPO package data identities",
+                )?
                 || state.provenance.training_influence_fingerprint
                     != self.training_influence.manifest_fingerprint
                 || state.provenance.relation_fingerprint
@@ -2565,8 +2601,9 @@ impl PortablePredictorPackage {
                         .effective_plan_fingerprint
                         .clone(),
                     execution_bundle_id: self.training_outcome.execution_bundle_id.clone(),
-                    execution_bundle_fingerprint: tcv1_fingerprint(
+                    execution_bundle_fingerprint: signature(
                         &pre_conformal_bundle,
+                        &[],
                         "portable predictor pre-conformal execution bundle",
                     )?,
                     output_binding_fingerprints: self
@@ -2706,8 +2743,11 @@ impl PortablePredictorPackage {
                 )
             }
         }
-        let effective_plan_fingerprint =
-            tcv1_fingerprint(&self.effective_plan, "portable predictor effective plan")?;
+        let effective_plan_fingerprint = signature(
+            &self.effective_plan,
+            &[],
+            "portable predictor effective plan",
+        )?;
         if effective_plan_fingerprint != self.training_outcome.effective_plan_fingerprint {
             return contract_error(
                 "portable predictor effective plan fingerprint is not cross-linked by outcome reference"
@@ -2719,8 +2759,9 @@ impl PortablePredictorPackage {
                 "portable predictor bundle id is not cross-linked by outcome reference".to_string(),
             );
         }
-        let execution_bundle_fingerprint = tcv1_fingerprint(
+        let execution_bundle_fingerprint = signature(
             &self.execution_bundle,
+            &[],
             "portable predictor execution bundle",
         )?;
         if execution_bundle_fingerprint != self.training_outcome.execution_bundle_fingerprint {
@@ -2840,8 +2881,11 @@ impl PortablePredictorPackage {
             influence_closure,
         )?;
         validate_package_data_identities(self)?;
-        let data_identities_fingerprint =
-            tcv1_fingerprint(&self.data_identities, "portable predictor data identities")?;
+        let data_identities_fingerprint = signature(
+            &self.data_identities,
+            &[],
+            "portable predictor data identities",
+        )?;
         if data_identities_fingerprint != self.training_outcome.data_identities_fingerprint {
             return contract_error(
                 "portable predictor data identity content is not cross-linked by outcome reference"
@@ -2885,19 +2929,6 @@ impl PortablePredictorPackage {
         )? {
             return contract_error(
                 "portable predictor package is not PREDICT-replayable: its predictor closure does not support PREDICT with self-contained retained artifacts".to_string(),
-            );
-        }
-        let value = without_states(|| serde_json::to_value(self))?;
-        if contains_runtime_handle(&value) {
-            return contract_error(
-                "portable predictor package must not contain runtime handles".to_string(),
-            );
-        }
-        let verified = same(&value);
-        drop(value);
-        if !verified && self.package_fingerprint != self.compute_fingerprint()? {
-            return contract_error(
-                "portable predictor package fingerprint does not match TCV1 content".to_string(),
             );
         }
         Ok(())
@@ -3852,7 +3883,7 @@ fn package_operator_influence_plan(
 }
 
 fn validate_package_base_influence(
-    influence: &TrainingInfluenceManifest,
+    influence: &Shared<TrainingInfluenceManifest>,
     plan: &ExecutionPlan,
     closure: &BTreeSet<NodeId>,
 ) -> Result<()> {
@@ -3992,24 +4023,6 @@ pub(crate) fn contains_runtime_handle(value: &serde_json::Value) -> bool {
         }
         _ => false,
     }
-}
-
-fn tcv1_fingerprint<T: Serialize + ?Sized>(value: &T, label: &str) -> Result<String> {
-    let json = without_states(|| serde_json::to_string(value))?;
-    parse_typed_json(&json)
-        .and_then(|value| value.fingerprint())
-        .map_err(|error| DagMlError::RuntimeValidation(format!("{label} is outside TCV1: {error}")))
-}
-
-pub(crate) fn tcv1_fingerprint_without<T: Serialize>(
-    value: &T,
-    field: &str,
-    label: &str,
-) -> Result<String> {
-    let json = without_states(|| serde_json::to_string(value))?;
-    parse_typed_json(&json)
-        .and_then(|value| value.fingerprint_without(field))
-        .map_err(|error| DagMlError::RuntimeValidation(format!("{label} is outside TCV1: {error}")))
 }
 
 fn strict_tcv1_fingerprint_without(json: &str, field: &str, label: &str) -> Result<String> {
@@ -4170,7 +4183,7 @@ mod tests {
             plan_id: "plan:training.test".to_string(),
             graph,
             data_identities: vec![data_identity(&campaign)],
-            campaign,
+            campaign: campaign.into(),
             controller_manifests: manifests(),
             parameter_patches: Vec::new(),
             patch_policies: Vec::new(),
@@ -4750,8 +4763,8 @@ mod tests {
         let integer = vec![patch(ParameterNamespace::Operator, &["x"], json!(2))];
         let binary64 = vec![patch(ParameterNamespace::Operator, &["x"], json!(2.0))];
         assert_ne!(
-            tcv1_fingerprint(&integer, "integer patch").unwrap(),
-            tcv1_fingerprint(&binary64, "binary64 patch").unwrap()
+            signature(&integer, &[], "integer patch").unwrap(),
+            signature(&binary64, &[], "binary64 patch").unwrap()
         );
     }
 
@@ -5370,7 +5383,7 @@ mod tests {
         let request = request();
         let projection = request.project().unwrap();
         let relations = relations();
-        let influence = influence_manifest(&request, &projection, &relations);
+        let influence = Shared::from(influence_manifest(&request, &projection, &relations));
         let mut identity = data_identity(&request.campaign);
         identity.relation_fingerprint = influence.relation_fingerprint.clone();
         identity.identity_fingerprint = zero_fingerprint();
@@ -5416,7 +5429,7 @@ mod tests {
             .iter()
             .map(|output| serde_json::from_value(output["binding"].clone()).unwrap())
             .collect::<Vec<OutputBinding>>();
-        let training_influence: TrainingInfluenceManifest =
+        let training_influence: Shared<TrainingInfluenceManifest> =
             serde_json::from_value(outcome["training_influence"].clone()).unwrap();
         let mut template = PredictorTemplate {
             graph: effective_plan.graph_plan.graph.clone(),
@@ -5446,9 +5459,9 @@ mod tests {
             .map(|binding| binding.binding_fingerprint.clone())
             .collect::<Vec<_>>();
         let execution_bundle_fingerprint =
-            tcv1_fingerprint(&execution_bundle, "test execution bundle").unwrap();
+            signature(&execution_bundle, &[], "test execution bundle").unwrap();
         let data_identities_fingerprint =
-            tcv1_fingerprint(&data_identities, "test data identities").unwrap();
+            signature(&data_identities, &[], "test data identities").unwrap();
         let mut package = PortablePredictorPackage {
             schema_version: PORTABLE_PREDICTOR_PACKAGE_SCHEMA_VERSION,
             package_id: "predictor:package.test".to_string(),
@@ -5660,8 +5673,9 @@ mod tests {
         let mut cache_drift = package();
         cache_drift.execution_bundle.prediction_caches[0].cache_namespace_fingerprints[0] =
             "f".repeat(64);
-        cache_drift.training_outcome.execution_bundle_fingerprint = tcv1_fingerprint(
+        cache_drift.training_outcome.execution_bundle_fingerprint = signature(
             &cache_drift.execution_bundle,
+            &[],
             "portable predictor execution bundle",
         )
         .unwrap();
@@ -5715,7 +5729,7 @@ mod tests {
                 .metadata
                 .insert("forbidden".to_string(), payload);
             package.training_outcome.execution_bundle_fingerprint =
-                tcv1_fingerprint(&package.execution_bundle, "runtime-handle test bundle").unwrap();
+                signature(&package.execution_bundle, &[], "runtime-handle test bundle").unwrap();
             package.package_fingerprint = zero_fingerprint();
             package.package_fingerprint = package.compute_fingerprint().unwrap();
             assert!(package
@@ -5874,7 +5888,7 @@ mod tests {
             nodes: BTreeMap::new(),
             requires_recompile: false,
             structural_patch_count: 0,
-            patches_fingerprint: tcv1_fingerprint(&Vec::<ParameterPatch>::new(), "test patches")
+            patches_fingerprint: signature(&Vec::<ParameterPatch>::new(), &[], "test patches")
                 .unwrap(),
             projection_fingerprint: zero_fingerprint(),
         };

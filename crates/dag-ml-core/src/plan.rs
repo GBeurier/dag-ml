@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use dag_ml_data_core::{Check, Shared};
 use serde::{Deserialize, Serialize};
 
 use crate::campaign::stable_json_fingerprint;
@@ -44,7 +45,7 @@ pub struct SplitInvocation {
     #[serde(default)]
     pub params: BTreeMap<String, serde_json::Value>,
     #[serde(default)]
-    pub fold_set: Option<FoldSet>,
+    pub fold_set: Option<Shared<FoldSet>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_record: Option<crate::SplitRecord>,
     /// Rows REFIT fits on. Skipped when `full_train`.
@@ -275,6 +276,18 @@ impl CampaignSpec {
     }
 }
 
+impl Check for CampaignSpec {
+    type Error = DagMlError;
+
+    fn check(&self) -> Result<()> {
+        self.validate()
+    }
+
+    fn compute_fingerprint(&self) -> Result<String> {
+        stable_json_fingerprint(self)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GraphPlan {
     pub graph: GraphSpec,
@@ -367,11 +380,11 @@ impl NodePlan {
 pub struct ExecutionPlan {
     pub id: String,
     pub graph_plan: GraphPlan,
-    pub campaign: CampaignSpec,
+    pub campaign: Shared<CampaignSpec>,
     pub node_plans: BTreeMap<NodeId, NodePlan>,
     pub controller_manifests: BTreeMap<ControllerId, ControllerManifest>,
     pub variants: Vec<VariantPlan>,
-    pub fold_set: Option<FoldSet>,
+    pub fold_set: Option<Shared<FoldSet>>,
     pub graph_fingerprint: String,
     pub campaign_fingerprint: String,
     pub controller_fingerprint: String,
@@ -601,7 +614,7 @@ impl ExecutionPlan {
                 "execution plan graph_fingerprint does not match the embedded graph".to_string(),
             ));
         }
-        let recomputed_campaign_fingerprint = stable_json_fingerprint(&self.campaign)?;
+        let recomputed_campaign_fingerprint = self.campaign.fingerprint()?;
         if recomputed_campaign_fingerprint != self.campaign_fingerprint {
             return Err(DagMlError::Planning(
                 "execution plan campaign_fingerprint does not match the embedded campaign"
@@ -1677,9 +1690,10 @@ fn phase_scope_label(phase: Phase) -> &'static str {
 pub fn build_execution_plan(
     id: impl Into<String>,
     graph: GraphSpec,
-    campaign: CampaignSpec,
+    campaign: impl Into<Shared<CampaignSpec>>,
     registry: &ControllerRegistry,
 ) -> Result<ExecutionPlan> {
+    let campaign = campaign.into();
     let id = id.into();
     if id.trim().is_empty() {
         return Err(DagMlError::Planning(
@@ -1997,7 +2011,7 @@ pub(crate) struct Pruning<'a> {
     choices: BTreeSet<&'a NodeId>,
     nodes: BTreeMap<&'a NodeId, usize>,
     incoming: BTreeMap<&'a NodeId, Vec<usize>>,
-    cv: Option<CampaignSpec>,
+    cv: Option<Shared<CampaignSpec>>,
 }
 
 impl<'a> Pruning<'a> {
@@ -3583,28 +3597,34 @@ mod tests {
                 controller_id: None,
                 leakage_policy: LeakageUnitPolicy::default(),
                 params: BTreeMap::new(),
-                fold_set: Some(FoldSet {
-                    id: "outer".to_string(),
-                    sample_ids: vec![SampleId::new("s1").unwrap(), SampleId::new("s2").unwrap()],
-                    folds: vec![
-                        crate::fold::FoldAssignment {
-                            fold_id: FoldId::new("fold0").unwrap(),
-                            train_sample_ids: vec![SampleId::new("s2").unwrap()],
-                            validation_sample_ids: vec![SampleId::new("s1").unwrap()],
-                            metadata: BTreeMap::new(),
-                        },
-                        crate::fold::FoldAssignment {
-                            fold_id: FoldId::new("fold1").unwrap(),
-                            train_sample_ids: vec![SampleId::new("s1").unwrap()],
-                            validation_sample_ids: vec![SampleId::new("s2").unwrap()],
-                            metadata: BTreeMap::new(),
-                        },
-                    ],
-                    sample_groups: BTreeMap::new(),
-                    partition_mode: FoldPartitionMode::Partition,
-                    train_exclusion: FoldTrainExclusion::Relations,
-                    target_missing_sample_ids: Vec::new(),
-                }),
+                fold_set: Some(
+                    FoldSet {
+                        id: "outer".to_string(),
+                        sample_ids: vec![
+                            SampleId::new("s1").unwrap(),
+                            SampleId::new("s2").unwrap(),
+                        ],
+                        folds: vec![
+                            crate::fold::FoldAssignment {
+                                fold_id: FoldId::new("fold0").unwrap(),
+                                train_sample_ids: vec![SampleId::new("s2").unwrap()],
+                                validation_sample_ids: vec![SampleId::new("s1").unwrap()],
+                                metadata: BTreeMap::new(),
+                            },
+                            crate::fold::FoldAssignment {
+                                fold_id: FoldId::new("fold1").unwrap(),
+                                train_sample_ids: vec![SampleId::new("s1").unwrap()],
+                                validation_sample_ids: vec![SampleId::new("s2").unwrap()],
+                                metadata: BTreeMap::new(),
+                            },
+                        ],
+                        sample_groups: BTreeMap::new(),
+                        partition_mode: FoldPartitionMode::Partition,
+                        train_exclusion: FoldTrainExclusion::Relations,
+                        target_missing_sample_ids: Vec::new(),
+                    }
+                    .into(),
+                ),
             }),
             generation: Default::default(),
             shape_plans: BTreeMap::from([(

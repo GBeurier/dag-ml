@@ -150,7 +150,7 @@ pub(super) fn variant_scoring_campaign(offsets: Vec<(&str, f64)>) -> CampaignSpe
             controller_id: None,
             leakage_policy: Default::default(),
             params: BTreeMap::new(),
-            fold_set: Some(two_fold_set()),
+            fold_set: Some(two_fold_set().into()),
         }),
         generation: GenerationSpec {
             strategy: GenerationStrategy::Cartesian,
@@ -351,7 +351,7 @@ pub(super) fn single_fold_variant_scoring_campaign(offsets: Vec<(&str, f64)>) ->
     let mut campaign = variant_scoring_campaign(offsets);
     campaign.id = "campaign:variant.select.single.fold".to_string();
     if let Some(split) = campaign.split_invocation.as_mut() {
-        split.fold_set = Some(one_fold_set());
+        split.fold_set = Some(one_fold_set().into());
     }
     campaign
 }
@@ -444,7 +444,7 @@ fn two_model_variant_scoring_campaign(offsets: Vec<(&str, f64)>) -> CampaignSpec
             controller_id: None,
             leakage_policy: Default::default(),
             params: BTreeMap::new(),
-            fold_set: Some(two_fold_set()),
+            fold_set: Some(two_fold_set().into()),
         }),
         generation: GenerationSpec {
             strategy: GenerationStrategy::Cartesian,

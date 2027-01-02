@@ -244,7 +244,7 @@ fn operator_select_union() -> (ExecutionPlan, OperatorVariantModel) {
             controller_id: None,
             leakage_policy: Default::default(),
             params: BTreeMap::new(),
-            fold_set: Some(two_fold_set()),
+            fold_set: Some(two_fold_set().into()),
         }),
         generation: Default::default(),
         shape_plans: BTreeMap::new(),

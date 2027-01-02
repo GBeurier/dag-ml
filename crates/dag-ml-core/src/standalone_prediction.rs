@@ -20,13 +20,13 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::canonical::signature;
 use crate::conformal::{
     finite_sample_conformal_rank, validate_conformal_coverages, validate_finite_matrix,
     validate_quantiles, ConformalError, ConformalMultiTargetPolicy, ConformalRadius,
     ConformalSmallSamplePolicy, SplitConformalQuantile,
 };
 use crate::error::{DagMlError, Result};
-use crate::training::tcv1_fingerprint_without;
 
 #[path = "standalone_classification.rs"]
 mod classification;
@@ -373,8 +373,7 @@ impl StandaloneRegressionPredictionV1 {
             prediction,
             result_fingerprint: String::new(),
         };
-        result.result_fingerprint =
-            tcv1_fingerprint_without(&result, RESULT_FINGERPRINT_FIELD, RESULT_LABEL)?;
+        result.result_fingerprint = signature(&result, &[RESULT_FINGERPRINT_FIELD], RESULT_LABEL)?;
         Ok(result)
     }
 

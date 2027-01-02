@@ -808,7 +808,7 @@ pub fn complete_host_hpo_worker_window(
             request_fingerprint: stable_json_fingerprint(request)?,
             graph_fingerprint: plan.graph_fingerprint.clone(),
             controller_fingerprint: plan.controller_fingerprint.clone(),
-            campaign_fingerprint: stable_json_fingerprint(&plan.campaign)?,
+            campaign_fingerprint: plan.campaign.fingerprint()?,
             fold_set_fingerprint: stable_json_fingerprint(
                 plan.fold_set.as_ref().expect("validated host HPO folds"),
             )?,

@@ -1124,7 +1124,7 @@ pub(crate) fn prediction_feature_matrix_for_task(
         )
     } else {
         let fold_set = fold_set_override
-            .or(plan.fold_set.as_ref())
+            .or(plan.fold_set.as_deref())
             .ok_or_else(|| {
                 DagMlError::OofValidation(format!(
                     "prediction feature join `{}` requires a scoped fold set",
@@ -1201,7 +1201,7 @@ pub(crate) fn prediction_feature_off_fold_matrix_for_task(
     let (suffix, expected_partition, required_samples) = match scope.phase {
         Phase::FitCv => {
             let fold_set = fold_set_override
-                .or(plan.fold_set.as_ref())
+                .or(plan.fold_set.as_deref())
                 .ok_or_else(|| {
                     DagMlError::OofValidation(format!(
                         "prediction feature join `{}` requires a scoped fold set",
@@ -3328,7 +3328,7 @@ pub(crate) fn required_fold_set_for_oof<'a>(
     plan: &'a ExecutionPlan,
     edge: &EdgeSpec,
 ) -> Result<&'a FoldSet> {
-    plan.fold_set.as_ref().ok_or_else(|| {
+    plan.fold_set.as_deref().ok_or_else(|| {
         DagMlError::RuntimeValidation(format!(
             "edge `{}.{}` -> `{}.{}` requires fold-aligned OOF predictions but the plan has no fold set",
             edge.source.node_id,

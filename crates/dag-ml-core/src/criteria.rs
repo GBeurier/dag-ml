@@ -9,9 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::canonical::{
-    deserialize_external_contract, parse_typed_json, validate_typed_serde_value,
-};
+use crate::canonical::{deserialize_external_contract, signature, validate_typed_serde_value};
 use crate::error::{DagMlError, Result};
 use crate::ids::{FoldId, NodeId};
 use crate::metrics::RegressionMetricKind;
@@ -217,7 +215,7 @@ impl LossSpec {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        fingerprint_without(self, "spec_fingerprint", "loss spec")
+        signature(self, &["spec_fingerprint"], "loss spec")
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -343,7 +341,7 @@ impl MetricSpec {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        fingerprint_without(self, "spec_fingerprint", "metric spec")
+        signature(self, &["spec_fingerprint"], "metric spec")
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -503,7 +501,11 @@ impl ImplementationDescriptor {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        fingerprint_without(self, "descriptor_fingerprint", "implementation descriptor")
+        signature(
+            self,
+            &["descriptor_fingerprint"],
+            "implementation descriptor",
+        )
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -793,9 +795,9 @@ impl LossExecutionAttestation {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        fingerprint_without(
+        signature(
             self,
-            "attestation_fingerprint",
+            &["attestation_fingerprint"],
             "loss execution attestation",
         )
     }
@@ -992,7 +994,7 @@ impl EarlyStoppingRecord {
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        fingerprint_without(self, "record_fingerprint", "early stopping record")
+        signature(self, &["record_fingerprint"], "early stopping record")
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -1353,21 +1355,6 @@ pub(crate) fn validate_fingerprint(label: &str, value: &str) -> Result<()> {
         return contract_error(format!("{label} fingerprint must be lowercase sha256 hex"));
     }
     Ok(())
-}
-
-pub(crate) fn fingerprint_without<T: Serialize>(
-    value: &T,
-    field: &str,
-    label: &str,
-) -> Result<String> {
-    let json = serde_json::to_string(value)?;
-    parse_typed_json(&json)
-        .and_then(|value| value.fingerprint_without(field))
-        .map_err(|error| {
-            DagMlError::CampaignValidation(format!(
-                "cannot compute {label} TCV1 fingerprint: {error}"
-            ))
-        })
 }
 
 fn contract_error<T>(message: impl Into<String>) -> Result<T> {

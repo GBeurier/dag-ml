@@ -268,7 +268,7 @@ impl HostHpoStructuralCatalogue {
             || stable_json_fingerprint(self)? != stable_json_fingerprint(&expected)?
             || stable_json_fingerprint(&compiled.graph)? != plan.graph_fingerprint
             || stable_json_fingerprint(&compiled.campaign_template)?
-                != stable_json_fingerprint(&plan.campaign)?
+                != plan.campaign.fingerprint()?
         {
             return Err(DagMlError::RuntimeValidation(
                 "structural HPO catalogue declaration/plan/controller binding mismatch".into(),

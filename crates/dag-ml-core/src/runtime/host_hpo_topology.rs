@@ -705,7 +705,7 @@ mod tests {
                 request_fingerprint,
                 graph_fingerprint: plan.graph_fingerprint.clone(),
                 controller_fingerprint: plan.controller_fingerprint.clone(),
-                campaign_fingerprint: stable_json_fingerprint(&plan.campaign).unwrap(),
+                campaign_fingerprint: plan.campaign.fingerprint().unwrap(),
                 fold_set_fingerprint: stable_json_fingerprint(plan.fold_set.as_ref().unwrap())
                     .unwrap(),
                 selected_params: trials[selected_trial_index as usize].params.clone(),

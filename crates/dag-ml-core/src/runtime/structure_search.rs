@@ -80,7 +80,7 @@ impl<'a> StructureSearch<'a> {
         // The catalogue compiles this source again: it needs the whole campaign.
         // The recipe and the ids made from it hold `n_trials`, which a checkpoint of the
         // same search can have lower: the winner gets them back.
-        let mut campaign = request.campaign.clone();
+        let mut campaign = request.campaign.clone().into_value();
         let intervals = steps.intervals();
         if let (Some(own), Some(split)) = (&intervals, &mut campaign.split_invocation) {
             // Each trial predicts the calibration rows. The winner keeps the folds of the
@@ -116,7 +116,7 @@ impl<'a> StructureSearch<'a> {
         )?;
         let mut template = request.clone();
         template.graph = compiled.graph;
-        template.campaign = compiled.campaign_template;
+        template.campaign = compiled.campaign_template.into();
         let plan = crate::build_execution_plan(
             "plan:search",
             template.graph.clone(),
@@ -281,7 +281,7 @@ impl StructureSearchOutcome {
         outcome.warnings.sort();
         outcome.diagnostics.insert("tuning".into(), self.summary);
         let fold_predictions = std::mem::take(&mut outcome.fold_predictions);
-        outcome = crate::training_runtime::stabilize_training_outcome_for_tcv1(outcome)?;
+        outcome = outcome.signed()?;
         outcome.fold_predictions = fold_predictions;
         Ok(outcome)
     }

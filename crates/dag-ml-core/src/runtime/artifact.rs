@@ -172,14 +172,11 @@ pub struct NativePredictorDescriptorV1 {
 
 impl NativePredictorDescriptorV1 {
     pub fn compute_fingerprint(&self) -> Result<String> {
-        let json = serde_json::to_string(self)?;
-        crate::canonical::parse_typed_json(&json)
-            .and_then(|value| value.fingerprint_without("descriptor_fingerprint"))
-            .map_err(|error| {
-                DagMlError::RuntimeValidation(format!(
-                    "native predictor descriptor is outside TCV1: {error}"
-                ))
-            })
+        crate::canonical::signature(
+            self,
+            &["descriptor_fingerprint"],
+            "native predictor descriptor",
+        )
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -259,14 +256,11 @@ pub struct NativeEstimatorDescriptorV1 {
 
 impl NativeEstimatorDescriptorV1 {
     pub fn compute_fingerprint(&self) -> Result<String> {
-        let json = serde_json::to_string(self)?;
-        crate::canonical::parse_typed_json(&json)
-            .and_then(|value| value.fingerprint_without("descriptor_fingerprint"))
-            .map_err(|error| {
-                DagMlError::RuntimeValidation(format!(
-                    "native estimator descriptor is outside TCV1: {error}"
-                ))
-            })
+        crate::canonical::signature(
+            self,
+            &["descriptor_fingerprint"],
+            "native estimator descriptor",
+        )
     }
 
     pub fn validate(&self) -> Result<()> {

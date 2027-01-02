@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::canonical::parse_typed_json;
+use crate::canonical::{parse_typed_json, signature};
 use crate::data::{data_binding_requirement_key, relation_identities, ProcedureReferenceInput};
 use crate::error::{DagMlError, Result};
 use crate::graph::{NodeKind, PortKind};
@@ -21,7 +21,7 @@ use crate::runtime::{
     NodeResult, ParallelScheduler, RunContext, RuntimeArtifactStore, RuntimeControllerRegistry,
     RuntimeDataProvider, SequentialScheduler,
 };
-use crate::state_bytes::{signed_form, without_states, FittedStates, StatesBeside};
+use crate::state_bytes::{signed_form, FittedStates, StatesBeside};
 use crate::terminal_prediction::validate_terminal_prediction_selector;
 use crate::terminal_procedure::{
     hash_procedure_outputs, terminal_procedure_specs, ProcedureOutput, TerminalProcedureRequest,
@@ -452,17 +452,7 @@ pub struct InitialFullRefitPackage {
 }
 
 fn fingerprint<T: Serialize>(value: &T, field: Option<&str>) -> Result<String> {
-    let json = without_states(|| serde_json::to_string(value))?;
-    let typed = parse_typed_json(&json).map_err(|error| {
-        DagMlError::RuntimeValidation(format!("initial full-refit package is not TCV1: {error}"))
-    })?;
-    let value = match field {
-        Some(field) => typed.fingerprint_without(field),
-        None => typed.fingerprint(),
-    };
-    value.map_err(|error| {
-        DagMlError::RuntimeValidation(format!("initial full-refit fingerprint failed: {error}"))
-    })
+    signature(value, field.as_slice(), "initial full-refit package")
 }
 
 fn package_error(message: impl Into<String>) -> DagMlError {
@@ -2551,8 +2541,7 @@ mod tests {
         for node in plan.node_plans.values_mut() {
             node.data_bindings.clear();
         }
-        plan.campaign_fingerprint =
-            crate::campaign::stable_json_fingerprint(&plan.campaign).unwrap();
+        plan.campaign_fingerprint = plan.campaign.fingerprint().unwrap();
         let error = package.validate().unwrap_err().to_string();
         assert!(
             error.contains("`chart:diagnostic` terminal procedure `diagnostic` input `x` must be directly bound"),

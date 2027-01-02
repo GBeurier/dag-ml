@@ -18,6 +18,9 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::error::{DagMlError, Result as DagMlResult};
 
+mod writer;
+pub(crate) use writer::{fingerprint, portable_signature, signature};
+
 /// Domain separator prepended to every TCV1 value before hashing.
 pub const TCV1_PREFIX: &[u8] = b"DAGML-TCV1\0";
 
@@ -164,6 +167,12 @@ pub enum Tcv1Error {
 
     #[error("programmatically constructed TCV1 binary64 must be finite")]
     NonFiniteBinary64,
+
+    #[error("a value cannot be written: {0}")]
+    Unwritable(String),
+
+    #[error("`{0}` names a runtime handle")]
+    RuntimeHandle(String),
 
     #[error("fingerprint_without requires a TCV1 object")]
     ExpectedObject,

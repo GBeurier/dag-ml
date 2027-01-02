@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use dag_ml_data_core::{Check, Shared};
 use serde::{Deserialize, Serialize};
 
 use crate::campaign::stable_json_fingerprint;
@@ -78,37 +79,20 @@ pub struct FoldSet {
     pub target_missing_sample_ids: Vec<SampleId>,
 }
 
-/// The last fold set that this thread checked, and its fingerprint once it is asked for. A
-/// run checks its plan at each step, always with the same folds, and an equal set gives the
-/// same answer.
-struct CheckedFoldSet {
-    fold_set: FoldSet,
-    fingerprint: Option<String>,
-}
+impl Check for FoldSet {
+    type Error = DagMlError;
 
-thread_local! {
-    static CHECKED: std::cell::RefCell<Option<CheckedFoldSet>> = const { std::cell::RefCell::new(None) };
+    fn check(&self) -> Result<()> {
+        self.validate()
+    }
+
+    fn compute_fingerprint(&self) -> Result<String> {
+        canonical_fingerprint(self)
+    }
 }
 
 impl FoldSet {
     pub fn validate(&self) -> Result<()> {
-        self.checked(|_| Ok(()))
-    }
-
-    fn checked<T>(&self, answer: impl FnOnce(&mut CheckedFoldSet) -> Result<T>) -> Result<T> {
-        CHECKED.with_borrow_mut(|last| match last {
-            Some(last) if last.fold_set == *self => answer(last),
-            _ => {
-                self.check()?;
-                answer(last.insert(CheckedFoldSet {
-                    fold_set: self.clone(),
-                    fingerprint: None,
-                }))
-            }
-        })
-    }
-
-    fn check(&self) -> Result<()> {
         if self.id.trim().is_empty() {
             return Err(DagMlError::OofValidation(
                 "fold set id is empty".to_string(),
@@ -429,13 +413,8 @@ impl FoldSet {
     }
 }
 
-pub fn fold_set_fingerprint(fold_set: &FoldSet) -> Result<String> {
-    fold_set.checked(|last| {
-        if last.fingerprint.is_none() {
-            last.fingerprint = Some(canonical_fingerprint(&last.fold_set)?);
-        }
-        Ok(last.fingerprint.clone().unwrap_or_default())
-    })
+pub fn fold_set_fingerprint(fold_set: &Shared<FoldSet>) -> Result<String> {
+    fold_set.fingerprint()
 }
 
 fn canonical_fingerprint(fold_set: &FoldSet) -> Result<String> {
@@ -1359,6 +1338,10 @@ fn ordered_samples(samples: &[SampleId], shuffle: bool, seed: u64) -> Vec<Sample
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fold_set_fingerprint(fold_set: &FoldSet) -> Result<String> {
+        Shared::from(fold_set.clone()).fingerprint()
+    }
 
     const SHARED_FOLD_SET_FINGERPRINT: &str =
         "54d3185d6c628ef0df848828a8d8ae650222a283a78bbd3ab3bc2256f222c05c";

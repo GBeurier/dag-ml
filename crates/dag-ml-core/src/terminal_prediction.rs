@@ -214,7 +214,7 @@ pub fn validate_terminal_prediction_preflight(
             envelope.validate_external_test_training_authority(
                 binding.relation_fingerprint.as_deref(),
                 None,
-                plan.fold_set.as_ref(),
+                plan.fold_set.as_deref(),
             )?;
         }
     }

@@ -109,7 +109,7 @@ fn fold_local_domains_native_training_select_and_portable_validation_are_exact()
         controllers: &registry,
         data_provider: &provider,
         relations: &fixture.relations,
-        training_influence: &fixture.influence,
+        training_influence: Some(&fixture.influence),
         artifact_store: &mut store,
         warnings: Vec::new(),
         diagnostics: BTreeMap::new(),
@@ -894,7 +894,7 @@ fn fixture(refit: bool, stacking: bool) -> Fixture {
         request_id: "training:package.synthetic".to_string(),
         plan_id: "plan:training.package.synthetic".to_string(),
         graph,
-        campaign,
+        campaign: campaign.into(),
         controller_manifests,
         data_identities,
         parameter_patches: Vec::new(),
@@ -1105,7 +1105,7 @@ fn run_custom(
         controllers: &controllers,
         data_provider: provider,
         relations: &fixture.relations,
-        training_influence: &fixture.influence,
+        training_influence: Some(&fixture.influence),
         artifact_store: store,
         warnings: Vec::new(),
         diagnostics,
@@ -1483,7 +1483,9 @@ fn influence_manifest(
     projection: &TrainingContractProjection,
     relations: &Relations,
 ) -> TrainingInfluenceManifest {
-    TrainingInfluenceManifest::derive_for_projection(projection, request, relations).unwrap()
+    TrainingInfluenceManifest::derive_for_projection(projection, request, relations)
+        .unwrap()
+        .into_value()
 }
 
 fn resign_request(request: &mut TrainingRequest) {
@@ -1661,7 +1663,7 @@ fn generic_raw_training_exports_and_validates_payloads_without_native_controller
             controllers: &controllers,
             data_provider: &provider,
             relations: &fixture.relations,
-            training_influence: &fixture.influence,
+            training_influence: Some(&fixture.influence),
             artifact_store: &mut store,
             warnings: Vec::new(),
             diagnostics: BTreeMap::new(),
@@ -2795,7 +2797,7 @@ fn native_fold_hpo_explicit_folds_refuse_leak_group_drift_and_identity_collision
     let restored: ExecutionPlan = serde_json::from_value(wire).unwrap();
     restored.validate().unwrap();
     assert_eq!(restored.campaign_fingerprint, scoped.campaign_fingerprint);
-    assert_eq!(scoped.fold_set.as_ref(), Some(&first.inner_fold_set));
+    assert_eq!(scoped.fold_set.as_deref(), Some(&first.inner_fold_set));
     assert_ne!(scoped.campaign_fingerprint, plan.campaign_fingerprint);
 }
 
@@ -2992,10 +2994,7 @@ fn attached_training_replay_predict_rebinds_current_cohort_without_mutating_sour
         replay.outputs[0].predictions[0].sample_ids
     );
     assert_eq!(probabilities.class_labels, vec![0.0, 5.0]);
-    assert!(probabilities
-        .values
-        .iter()
-        .all(|row| row == &vec![0.7, 0.3]));
+    assert!(probabilities.values.iter().all(|row| row == vec![0.7, 0.3]));
     let reloaded =
         TrainingReplayOutcome::from_json(&serde_json::to_string(&replay).unwrap()).unwrap();
     assert_eq!(reloaded, replay);
@@ -5483,7 +5482,8 @@ fn trained_target_missing_packages_preserve_external_test_refusal_precedence() {
                 .as_ref()
                 .unwrap()
                 .exclude_target_missing(&BTreeSet::from([missing.clone()]))
-                .unwrap(),
+                .unwrap()
+                .into(),
         );
         if !keep_missing_in_relations {
             case.relations
@@ -6015,7 +6015,7 @@ fn native_mean_final_output_trains_packages_and_replays_upstream_fitted_artifact
         controllers: &controllers,
         data_provider: &training_provider,
         relations: &fixture.relations,
-        training_influence: &fixture.influence,
+        training_influence: Some(&fixture.influence),
         artifact_store: &mut store,
         warnings: Vec::new(),
         diagnostics: BTreeMap::new(),
@@ -7133,7 +7133,7 @@ fn appending_augmenter_trains_end_to_end_and_keeps_generated_rows_out_of_scores(
         controllers: &registry,
         data_provider: &provider,
         relations: &fixture.relations,
-        training_influence: &fixture.influence,
+        training_influence: Some(&fixture.influence),
         artifact_store: &mut store,
         warnings: Vec::new(),
         diagnostics: BTreeMap::new(),

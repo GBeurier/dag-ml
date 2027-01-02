@@ -519,7 +519,7 @@ fn campaign_scheduler_expands_variants_and_cv_folds() {
                 controller_id: None,
                 leakage_policy: Default::default(),
                 params: BTreeMap::new(),
-                fold_set: Some(two_fold_set()),
+                fold_set: Some(two_fold_set().into()),
             }),
             generation: GenerationSpec {
                 strategy: GenerationStrategy::Cartesian,

@@ -2295,7 +2295,7 @@ fn host_hpo_bindings_route_nested_stacking_and_resume_without_replaying() {
                     assert!(input
                         .values
                         .iter()
-                        .all(|row| row == &vec![f64::from(base_scale * (index + 1))]));
+                        .all(|row| row == vec![f64::from(base_scale * (index + 1))]));
                 }
             }
             let mut result = self.inner.invoke(task)?;

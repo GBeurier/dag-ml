@@ -118,9 +118,9 @@ pub fn native_fold_hpo_study_plan(
     folds: &FoldSet,
 ) -> Result<ExecutionPlan> {
     let mut plan = base.clone();
-    plan.fold_set = Some(folds.clone());
+    plan.fold_set = Some(folds.clone().into());
     if let Some(split) = &mut plan.campaign.split_invocation {
-        split.fold_set = Some(folds.clone());
+        split.fold_set = Some(folds.clone().into());
     }
     plan.campaign.inner_cv = None;
     for node in plan.node_plans.values_mut() {
@@ -156,7 +156,7 @@ pub fn native_fold_hpo_study_plan(
     // and all ordered folds/parameters. Python's sorted JSON must replay this
     // exact native scope without changing its fingerprint.
     operation.sort_all_objects();
-    plan.campaign_fingerprint = stable_json_fingerprint(&plan.campaign)?;
+    plan.campaign_fingerprint = plan.campaign.fingerprint()?;
     plan.validate()?;
     Ok(plan)
 }

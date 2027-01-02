@@ -17,7 +17,7 @@ use crate::dsl::{
 use crate::generation::variant_from_choices;
 use crate::plan::{prune_plan_to_active, RefitScope};
 use crate::split::scope_folds;
-use crate::{FoldAssignment, Relations, TrainingRequest};
+use crate::{FoldAssignment, Relations, Shared, TrainingRequest};
 
 /// What a host gives to the searches of a training. Each worker of a run calls it for the folds
 /// that it computes.
@@ -103,7 +103,7 @@ pub(crate) struct FoldSearcher<'a> {
     request: &'a TrainingRequest,
     relations: &'a Relations,
     /// The inner folds of each outer fold, for each searched model.
-    inner: BTreeMap<(NodeId, FoldId), FoldSet>,
+    inner: BTreeMap<(NodeId, FoldId), Shared<FoldSet>>,
 }
 
 /// The searches of one training.
@@ -111,7 +111,7 @@ pub(crate) struct FoldSearches<'a> {
     pub(crate) searcher: Arc<FoldSearcher<'a>>,
     provider: &'a dyn RuntimeDataProvider,
     /// The one fold of the search of a final model. Absent: the outer folds.
-    last: BTreeMap<NodeId, FoldSet>,
+    last: BTreeMap<NodeId, Shared<FoldSet>>,
     done: BTreeMap<VariantId, Vec<FoldSearch>>,
     pub(crate) warnings: Vec<String>,
 }
@@ -147,7 +147,7 @@ impl<'a> FoldSearches<'a> {
             for outer in &folds.folds {
                 let inner = searcher.folds_of(node, &options, (folds, outer), provider)?;
                 let key = (node.clone(), outer.fold_id.clone());
-                searcher.inner.insert(key, inner);
+                searcher.inner.insert(key, inner.into());
             }
             let rows = split.filter(|_| options.holdout().is_some());
             if let Some(rows) = rows.and_then(|split| split.refit_sample_ids()) {
@@ -158,7 +158,7 @@ impl<'a> FoldSearches<'a> {
                     metadata: BTreeMap::new(),
                 };
                 let one = searcher.folds_of(node, &options, (folds, &scope), provider)?;
-                last.insert(node.clone(), one);
+                last.insert(node.clone(), one.into());
             }
         }
         Ok(Some(Self {
@@ -318,7 +318,9 @@ impl FoldSearcher<'_> {
                 let known = self.inner.get(&((*node).clone(), fold.fold_id.clone()));
                 let inner = match known {
                     Some(inner) => inner.clone(),
-                    None => self.folds_of(node, options, (&folds, &fold), provider)?,
+                    None => self
+                        .folds_of(node, options, (&folds, &fold), provider)?
+                        .into(),
                 };
                 places.push((inner, (*node, options, Some(fold.fold_id))));
             }
@@ -335,13 +337,17 @@ impl FoldSearcher<'_> {
         &self,
         plan: &ExecutionPlan,
         node: &NodeId,
-    ) -> Result<Vec<(FoldSet, FoldAssignment)>> {
+    ) -> Result<Vec<(Shared<FoldSet>, FoldAssignment)>> {
         let mut sets = Vec::from_iter(plan.fold_set.clone());
         for reader in plan.node_plans.keys() {
             let refit = self.request.options.refit;
             for campaign in nested_campaigns(plan, reader, refit)? {
                 if campaign.base_node_ids.contains(node) {
-                    sets.extend(campaign.inner_fold_sets().map(|(_, set)| set.clone()));
+                    sets.extend(
+                        campaign
+                            .inner_fold_sets()
+                            .map(|(_, set)| set.clone().into()),
+                    );
                 }
             }
         }
@@ -361,7 +367,7 @@ impl FoldSearcher<'_> {
         &self,
         plan: &ExecutionPlan,
         variant: &VariantPlan,
-        folds: FoldSet,
+        folds: Shared<FoldSet>,
         (node, options, fold_id): (&NodeId, &DslFinetuneOptions, Option<FoldId>),
         provider: &dyn RuntimeDataProvider,
     ) -> Result<(FoldSearch, Option<String>)> {
@@ -459,7 +465,7 @@ impl FoldSearcher<'_> {
 fn scope_plan(
     plan: &ExecutionPlan,
     variant: &VariantPlan,
-    folds: FoldSet,
+    folds: Shared<FoldSet>,
     searched: &NodeId,
     trial_params: &BTreeMap<String, serde_json::Value>,
 ) -> Result<ExecutionPlan> {

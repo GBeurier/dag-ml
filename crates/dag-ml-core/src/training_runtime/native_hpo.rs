@@ -15,7 +15,7 @@ struct HpoExecutionContext<'a> {
     controllers: &'a RuntimeControllerRegistry,
     data_provider: &'a dyn RuntimeDataProvider,
     relations: &'a crate::relation::Relations,
-    training_influence: &'a TrainingInfluenceManifest,
+    training_influence: &'a Shared<TrainingInfluenceManifest>,
     selection: &'a SelectionPolicy,
 }
 
@@ -48,10 +48,7 @@ impl HpoExecutionContext<'_> {
                 &self.projection.plan.campaign,
             )?,
             controller_fingerprint: self.projection.plan.controller_fingerprint.clone(),
-            data_identities_fingerprint: tcv1_fingerprint(
-                &self.request.data_identities,
-                "native HPO data identities",
-            )?,
+            data_identities_fingerprint: signature(&self.request.data_identities, &[], "native HPO data identities")?,
             fold_set_fingerprint: self
                 .projection
                 .plan
@@ -442,7 +439,7 @@ impl HpoExecutionContext<'_> {
                     }
                     operation.sort_all_objects();
                 }
-                plan.campaign_fingerprint = stable_json_fingerprint(&plan.campaign)?;
+                plan.campaign_fingerprint = plan.campaign.fingerprint()?;
                 stable_json_fingerprint(&plan)
             };
             if previous.provenance != provenance

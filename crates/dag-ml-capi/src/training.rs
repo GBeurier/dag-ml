@@ -245,7 +245,7 @@ unsafe fn dagml_training_execute_impl(
         controllers: &controllers,
         data_provider: &data_provider,
         relations: &relations,
-        training_influence: &training_influence,
+        training_influence: Some(&training_influence),
         artifact_store: &mut artifact_store,
         warnings,
         diagnostics,

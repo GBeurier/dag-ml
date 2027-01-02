@@ -231,7 +231,7 @@ pub fn fold_set_fingerprint_json(json: &js_sys::JsString) -> Result<String, JsVa
 
 fn fold_set_fingerprint_json_impl(json: &str) -> Result<String, JsValue> {
     let fold_set = parse_and_validate::<FoldSet>(json, FoldSet::validate)?;
-    fold_set_fingerprint(&fold_set).map_err(js_core_error)
+    fold_set_fingerprint(&fold_set.into()).map_err(js_core_error)
 }
 
 #[wasm_bindgen]

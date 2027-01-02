@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use dag_ml_data_core::Shared;
+
 use crate::aggregation::{AggregatedPredictionBlock, ObservationPredictionBlock, PredictionUnitId};
 use crate::bundle::NativeHpoResumeSelection;
 use crate::bundle::{
@@ -19,7 +21,7 @@ use crate::bundle::{
     PREDICTION_CACHE_PAYLOAD_SCHEMA_VERSION,
 };
 use crate::campaign::stable_json_fingerprint;
-use crate::canonical::parse_typed_json;
+use crate::canonical::{parse_typed_json, portable_signature, signature};
 use crate::conformal_runtime::ConformalCalibration;
 use crate::controller::ControllerCapability;
 use crate::cv_refit::{RefitCriterion, RefitRanking};
@@ -53,7 +55,7 @@ use crate::selection::{
     select_candidate, EvaluationScope, RefitStrategy, SelectionDecision, SelectionMetric,
     SelectionPolicy,
 };
-use crate::state_bytes::{signed_form, without_states, FittedStates, StatesBeside};
+use crate::state_bytes::{signed_form, FittedStates, StatesBeside};
 use crate::training::{
     contains_runtime_handle, ArtifactLoadMode, CacheNamespace, CvArtifactRetention,
     FittedArtifactMode, OutputBinding, PackageArtifactBinding, ParameterNamespace, ParameterPatch,
@@ -153,7 +155,7 @@ pub struct TrainingOutcome {
     pub outputs: Vec<BoundTrainingOutput>,
     pub lineage: Vec<LineageRecord>,
     pub portable_prediction_caches: Option<BundlePredictionCachePayloadSet>,
-    pub training_influence: TrainingInfluenceManifest,
+    pub training_influence: Shared<TrainingInfluenceManifest>,
     pub execution_bundle: ExecutionBundle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conformal_calibration: Option<ConformalCalibration>,
@@ -248,6 +250,9 @@ pub struct FoldPredictions(pub Vec<crate::runtime::VariantValidationPredictions>
 /// Test rows without a prediction that a warning names; the outcome lists all of them.
 const FAILED_ROWS_SHOWN: usize = 10;
 
+/// The fields of an outcome whose times are not deterministic.
+const UNSIGNED_OUTCOME_FIELDS: &[&str] = &["node_timings", "variant_records", "fold_searches"];
+
 /// Self-fingerprint of a training outcome: its TCV1 preimage without the
 /// fingerprint itself and without `node_timings`, `variant_records` and
 /// `fold_searches`, whose times are not deterministic.
@@ -255,8 +260,7 @@ pub(crate) fn training_outcome_fingerprint(
     mut typed: crate::canonical::TypedCanonicalValue,
 ) -> std::result::Result<String, crate::canonical::Tcv1Error> {
     if let crate::canonical::TypedCanonicalValue::Object(entries) = &mut typed {
-        let unsigned = ["node_timings", "variant_records", "fold_searches"];
-        entries.retain(|(key, _)| !unsigned.contains(&key.as_str()));
+        entries.retain(|(key, _)| !UNSIGNED_OUTCOME_FIELDS.contains(&key.as_str()));
     }
     typed.fingerprint_without("outcome_fingerprint")
 }
@@ -274,7 +278,8 @@ pub struct TrainingExecutionInput<'a> {
     pub controllers: &'a RuntimeControllerRegistry,
     pub data_provider: &'a dyn RuntimeDataProvider,
     pub relations: &'a crate::relation::Relations,
-    pub training_influence: &'a TrainingInfluenceManifest,
+    /// The influence that the host declares. It must be the one that the run derives.
+    pub training_influence: Option<&'a TrainingInfluenceManifest>,
     pub artifact_store: &'a mut InMemoryArtifactStore,
     pub warnings: Vec<String>,
     pub diagnostics: BTreeMap<String, serde_json::Value>,

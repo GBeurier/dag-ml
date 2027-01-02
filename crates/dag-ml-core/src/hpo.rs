@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::campaign::stable_json_fingerprint;
-use crate::canonical::parse_typed_json;
+use crate::canonical::fingerprint;
 use crate::plan::CampaignSpec;
 
 pub const HPO_MANIFEST_SCHEMA_VERSION: u32 = 1;
@@ -339,14 +339,9 @@ impl HpoSearchSpace {
     /// preserving the declared parameter array order.
     pub fn fingerprint(&self) -> HpoResult<String> {
         self.validate()?;
-        let json = serde_json::to_string(self).map_err(|error| HpoError::InvalidSearchSpace {
-            reason: error.to_string(),
-        })?;
-        parse_typed_json(&json)
-            .and_then(|value| value.fingerprint())
-            .map_err(|error| HpoError::InvalidSearchSpace {
-                reason: format!("cannot canonically fingerprint search space: {error}"),
-            })
+        fingerprint(self, &[]).map_err(|error| HpoError::InvalidSearchSpace {
+            reason: format!("cannot canonically fingerprint search space: {error}"),
+        })
     }
 }
 
@@ -382,14 +377,9 @@ pub struct HpoOptimizerConfig {
 impl HpoOptimizerConfig {
     /// Stable TCV1 identity used by checkpoint bindings.
     pub fn fingerprint(&self) -> HpoResult<String> {
-        let json = serde_json::to_string(self).map_err(|error| HpoError::InvalidManifest {
-            reason: error.to_string(),
-        })?;
-        parse_typed_json(&json)
-            .and_then(|value| value.fingerprint())
-            .map_err(|error| HpoError::InvalidManifest {
-                reason: format!("cannot canonically fingerprint optimizer configuration: {error}"),
-            })
+        fingerprint(self, &[]).map_err(|error| HpoError::InvalidManifest {
+            reason: format!("cannot canonically fingerprint optimizer configuration: {error}"),
+        })
     }
 }
 

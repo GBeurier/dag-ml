@@ -544,7 +544,7 @@ fn strict_decode<T: DeserializeOwned + Serialize>(json: &str) -> FacetResult<T> 
 
 fn signed_root<T: DeserializeOwned + Serialize>(
     json: &str,
-) -> FacetResult<(T, TypedCanonicalValue, bool)> {
+) -> FacetResult<(T, TypedCanonicalValue)> {
     let raw = crate::canonical::parse_typed_json(json).map_err(|error| {
         DagMlError::RuntimeValidation(format!(
             "owner facet is not a strict TCV1 JSON document: {error}"
@@ -556,8 +556,7 @@ fn signed_root<T: DeserializeOwned + Serialize>(
         .map_err(DagMlError::from)?;
     decoder.end()?;
     let projection = serde_json::to_string(&value)?;
-    let same = projection == json;
-    if !same {
+    if projection != json {
         let projected = crate::canonical::parse_typed_json(&projection)
             .map_err(|e| DagMlError::RuntimeValidation(format!("owner facet: {e}")))?;
         crate::canonical::validate_external_container_shapes(&raw, &projected)
@@ -569,7 +568,7 @@ fn signed_root<T: DeserializeOwned + Serialize>(
             ignored.join(", ")
         )));
     }
-    Ok((value, raw, same))
+    Ok((value, raw))
 }
 
 #[derive(Clone, Debug)]
@@ -1835,7 +1834,7 @@ fn training_root(
     // is identical, the signature on the file also covers the decoded object.
     match id {
         FACET_TRAINING_OUTCOME => {
-            let (value, raw, same) = signed_root::<TrainingOutcome>(json)?;
+            let (value, raw) = signed_root::<TrainingOutcome>(json)?;
             let held = &value.execution_bundle.raw_artifact_payloads;
             if let Err(error) = stand_beside(held) {
                 if !extract {
@@ -1843,7 +1842,7 @@ fn training_root(
                 }
                 return owner_object(id, value.schema_version, &value, held);
             }
-            let value = TrainingOutcome::read_signed(raw, || Ok(value), states, |_| same)?;
+            let value = TrainingOutcome::read_signed(raw, || Ok(value), states)?;
             Ok(signed_proof(
                 id,
                 value.schema_version,
@@ -1853,7 +1852,7 @@ fn training_root(
             ))
         }
         FACET_PREDICTOR_PACKAGE => {
-            let (value, raw, same) = signed_root::<PortablePredictorPackage>(json)?;
+            let (value, raw) = signed_root::<PortablePredictorPackage>(json)?;
             let held = &value.execution_bundle.raw_artifact_payloads;
             if let Err(error) = stand_beside(held) {
                 if !extract {
@@ -1865,7 +1864,6 @@ fn training_root(
                 raw,
                 || Ok(value),
                 states,
-                |_| same,
                 outcome.map(|o| &o.training_influence),
             )?;
             Ok(signed_proof(

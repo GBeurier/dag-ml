@@ -14,15 +14,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::canonical::signature;
 use crate::fold_rules::fold_rule_indices;
 use crate::generation::python_random::PythonRandom;
 use crate::plan::RefitScope;
 use crate::{
-    data_binding_requirement_key, fold_set_fingerprint, tcv1_fingerprint_without,
-    validate_inner_fold_set_within_outer, ControllerId, DagMlError, DataBinding, FoldAssignment,
-    FoldId, FoldPartitionMode, FoldSet, GroupId, KFoldSpec, LeakageUnitPolicy, Relations, Result,
-    RuntimeControllerRegistry, RuntimeDataProvider, SampleId, SplitInvocation,
-    TrainingDataIdentity, TrainingRequest,
+    data_binding_requirement_key, fold_set_fingerprint, validate_inner_fold_set_within_outer,
+    ControllerId, DagMlError, DataBinding, FoldAssignment, FoldId, FoldPartitionMode, FoldSet,
+    GroupId, KFoldSpec, LeakageUnitPolicy, Relations, Result, RuntimeControllerRegistry,
+    RuntimeDataProvider, SampleId, SplitInvocation, TrainingDataIdentity, TrainingRequest,
 };
 
 /// Schema tag of a split controller task.
@@ -242,6 +242,7 @@ pub fn materialize_training_split(
         return Ok(request.clone());
     }
     let (task, fold_set) = controller_folds(request, relations, None, data_provider, controllers)?;
+    let fold_set = crate::Shared::from(fold_set);
     let mut materialized = request.clone();
     let split = materialized
         .campaign
@@ -346,8 +347,7 @@ fn controller_folds(
         data_identity: identity.clone(),
         task_fingerprint: String::new(),
     };
-    task.task_fingerprint =
-        tcv1_fingerprint_without(&task, "task_fingerprint", "split controller task")?;
+    task.task_fingerprint = signature(&task, &["task_fingerprint"], "split controller task")?;
     let result = match fold_rule_indices(request, &task.sample_ids, relations)? {
         Some(folds) => SplitControllerResult {
             schema: SPLIT_CONTROLLER_RESULT_SCHEMA.to_string(),
@@ -634,7 +634,7 @@ mod tests {
         task.group_codes = Some(vec![0, 0, 1, 1, 2, 2]);
         task.task_fingerprint.clear();
         task.task_fingerprint =
-            tcv1_fingerprint_without(&task, "task_fingerprint", "split controller task").unwrap();
+            signature(&task, &["task_fingerprint"], "split controller task").unwrap();
         let result = result(&[(&[3, 2, 0, 1], &[4, 5])]);
         let fixture = serde_json::json!({"task": task, "result": result});
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -700,16 +700,13 @@ mod tests {
         assert_eq!(holdout.partition_mode, FoldPartitionMode::Resampled);
         // Same task and result, same fold set: the mapping is pure.
         assert_eq!(
-            fold_set_fingerprint(&holdout).unwrap(),
-            fold_set_fingerprint(
-                &fold_set_from_split_result(
-                    &task,
-                    &result(&[(&[0, 1], &[2, 3])]),
-                    &relations,
-                    &Default::default(),
-                    &invocation(),
-                )
-                .unwrap()
+            holdout,
+            fold_set_from_split_result(
+                &task,
+                &result(&[(&[0, 1], &[2, 3])]),
+                &relations,
+                &Default::default(),
+                &invocation(),
             )
             .unwrap()
         );

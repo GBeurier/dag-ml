@@ -10,6 +10,7 @@ use crate::error::{DagMlError, Result};
 use crate::fold::{fold_set_fingerprint, FoldPartitionMode, FoldSet};
 use crate::nested_selection::{retain_ranked_candidate_ids, CandidateRetentionGroup};
 use crate::runtime::{HandleKind, HandleRef};
+use crate::Shared;
 
 pub const STAGED_SELECTION_SCHEMA_VERSION: u32 = 1;
 
@@ -41,7 +42,7 @@ pub struct CandidateScreen {
 #[serde(deny_unknown_fields)]
 pub struct StagedSelectionRequest {
     pub schema_version: u32,
-    pub fold_set: FoldSet,
+    pub fold_set: Shared<FoldSet>,
     pub bank: Vec<StagedCandidate>,
     pub screens: Vec<CandidateScreen>,
     pub refit_top_k: usize,

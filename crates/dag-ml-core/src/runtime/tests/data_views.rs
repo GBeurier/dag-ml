@@ -74,7 +74,7 @@ fn campaign_data_bindings_create_fold_train_views() {
                 controller_id: None,
                 leakage_policy: Default::default(),
                 params: BTreeMap::new(),
-                fold_set: Some(attested_data_fold_set()),
+                fold_set: Some(attested_data_fold_set().into()),
             }),
             generation: Default::default(),
             shape_plans: BTreeMap::new(),
@@ -229,7 +229,7 @@ fn data_edges_propagate_fold_views_from_data_producing_nodes() {
                 controller_id: None,
                 leakage_policy: Default::default(),
                 params: BTreeMap::new(),
-                fold_set: Some(attested_data_fold_set()),
+                fold_set: Some(attested_data_fold_set().into()),
             }),
             generation: Default::default(),
             shape_plans: BTreeMap::from([(augment_id.clone(), shape_plan)]),
@@ -388,7 +388,7 @@ fn data_edge_keeps_attested_external_test_separate_from_fit_and_validation() {
     binding.view_policy.include_refit_test_view = true;
     let mut campaign = oof_edge_campaign();
     let folds = attested_data_fold_set();
-    campaign.split_invocation.as_mut().unwrap().fold_set = Some(folds.clone());
+    campaign.split_invocation.as_mut().unwrap().fold_set = Some(folds.clone().into());
     campaign.data_bindings = BTreeMap::from([(transform_id.clone(), vec![binding])]);
 
     let mut graph = simple_graph();
@@ -734,7 +734,8 @@ fn scheduler_extracts_branch_view_from_node_metadata() {
             data_bindings: BTreeMap::new(),
             branch_view_plans: Vec::new(),
             metadata: BTreeMap::new(),
-        },
+        }
+        .into(),
         node_plans: BTreeMap::new(),
         controller_manifests: BTreeMap::new(),
         variants: Vec::new(),
@@ -767,7 +768,8 @@ fn campaign_data_bindings_require_unsafe_flags_for_full_train_cv_views() {
         BTreeSet::from([DataViewPolicy::ALLOW_FIT_CV_FULL_TRAIN_VIEW.to_string()]);
 
     let mut unsafe_campaign = oof_edge_campaign();
-    unsafe_campaign.split_invocation.as_mut().unwrap().fold_set = Some(attested_data_fold_set());
+    unsafe_campaign.split_invocation.as_mut().unwrap().fold_set =
+        Some(attested_data_fold_set().into());
     unsafe_campaign.data_bindings =
         BTreeMap::from([(model_id.clone(), vec![unsafe_binding.clone()])]);
     let plan = build_execution_plan(
@@ -859,7 +861,7 @@ fn all_observations_fit_scope_is_explicit_and_visible_in_cv_and_refit_views() {
     binding.view_policy.unsafe_flags =
         BTreeSet::from([DataViewPolicy::ALLOW_FIT_CV_ALL_OBSERVATIONS_VIEW.to_string()]);
     let mut campaign = oof_edge_campaign();
-    campaign.split_invocation.as_mut().unwrap().fold_set = Some(attested_data_fold_set());
+    campaign.split_invocation.as_mut().unwrap().fold_set = Some(attested_data_fold_set().into());
     campaign.data_bindings = BTreeMap::from([(model_id, vec![binding.clone()])]);
     let plan = build_execution_plan(
         "plan:data.all-observations.opt-in",
@@ -917,7 +919,7 @@ fn all_observations_fit_scope_is_explicit_and_visible_in_cv_and_refit_views() {
     };
     let refit_view = data_view_for_scope(
         &binding,
-        plan.fold_set.as_ref(),
+        plan.fold_set.as_deref(),
         &refit_scope,
         None,
         &BTreeSet::new(),

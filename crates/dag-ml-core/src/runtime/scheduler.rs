@@ -124,7 +124,7 @@ fn validate_replay_external_test_authority(replay: &BundleReplayExecution<'_>) -
         envelope.validate_external_test_training_authority(
             requirement.relation_fingerprint.as_deref(),
             None,
-            replay.plan.fold_set.as_ref(),
+            replay.plan.fold_set.as_deref(),
         )?;
     }
     Ok(())
@@ -3127,7 +3127,7 @@ impl SequentialScheduler {
                     .then(|| {
                         inner_fold_set_for_scope(
                             &plan.campaign,
-                            plan.fold_set.as_ref(),
+                            plan.fold_set.as_deref(),
                             node_plan,
                             &scope,
                         )
@@ -3868,7 +3868,7 @@ impl ParallelScheduler {
                 let task_node_plan = effective_node_plan_for_scope(node_plan, &scope)?;
                 let inner_fold_set = inner_fold_set_for_scope(
                     &plan.campaign,
-                    plan.fold_set.as_ref(),
+                    plan.fold_set.as_deref(),
                     node_plan,
                     &scope,
                 )?;
@@ -4846,7 +4846,7 @@ mod hpo_scheduler_tests {
                     controller_id: None,
                     leakage_policy: Default::default(),
                     params: BTreeMap::new(),
-                    fold_set: Some(fold_set),
+                    fold_set: Some(fold_set.into()),
                 }),
                 generation: Default::default(),
                 shape_plans: BTreeMap::new(),
@@ -5329,7 +5329,7 @@ mod hpo_scheduler_tests {
             shuffle: false,
             seed: Some(11),
         }));
-        nested_campaign.split_invocation.as_mut().unwrap().fold_set = Some(outer_folds);
+        nested_campaign.split_invocation.as_mut().unwrap().fold_set = Some(outer_folds.into());
         let mut nested_registry = ControllerRegistry::new();
         let mut nested_model_manifest = manifest("controller:model", NodeKind::Model);
         nested_model_manifest
@@ -5574,7 +5574,7 @@ fn data_output_scope_key(
 ) -> DataOutputScopeKey {
     let fold_set_id = resources
         .fold_set_override
-        .or(plan.fold_set.as_ref())
+        .or(plan.fold_set.as_deref())
         .map(|fold_set| fold_set.id.clone())
         .unwrap_or_default();
     (
@@ -5845,7 +5845,7 @@ pub(crate) fn collect_input_handles(
             .as_ref()
             .map(|relations| relations.excluded_sample_ids())
             .unwrap_or_default();
-        let scope_fold_set = resources.fold_set_override.or(plan.fold_set.as_ref());
+        let scope_fold_set = resources.fold_set_override.or(plan.fold_set.as_deref());
         // The plan FoldSet is admitted once at the FIT_CV campaign entry;
         // nested and per-scope inner FoldSets are derived here.
         if let (Some(relations), Some(folds)) = (&coordinator_relations, scope_fold_set) {

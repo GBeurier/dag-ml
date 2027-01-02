@@ -277,7 +277,7 @@ impl TrainingOutcome {
                 "training outcome is not strict TCV1 JSON: {error}"
             ))
         })?;
-        Self::read_signed(typed, || serde_json::from_str(json), states, |_| false)
+        Self::read_signed(typed, || serde_json::from_str(json), states)
     }
 
     /// The same contract in a structured record whose JSON has already been decoded.
@@ -290,7 +290,6 @@ impl TrainingOutcome {
                     .or_else(|_| serde_json::from_slice(&serde_json::to_vec(value)?))
             },
             states,
-            |written| written == value,
         )
     }
 
@@ -298,7 +297,6 @@ impl TrainingOutcome {
         typed: crate::canonical::TypedCanonicalValue,
         read: impl FnOnce() -> serde_json::Result<Self>,
         states: &StatesBeside,
-        same: impl FnOnce(&serde_json::Value) -> bool,
     ) -> Result<Self> {
         typed.require_version("training outcome", TRAINING_OUTCOME_SCHEMA_VERSION)?;
         let signed = signed_form(typed, &["execution_bundle"]);
@@ -314,27 +312,28 @@ impl TrainingOutcome {
                 "training outcome fingerprint does not match original TCV1 JSON",
             );
         }
-        outcome.validate_content(same)?;
+        outcome.validate()?;
         Ok(outcome)
     }
 
     pub fn compute_fingerprint(&self) -> Result<String> {
-        let json = without_states(|| serde_json::to_string(self))?;
-        let typed = parse_typed_json(&json);
-        drop(json);
-        typed
-            .and_then(training_outcome_fingerprint)
-            .map_err(|error| {
-                DagMlError::RuntimeValidation(format!("training outcome is outside TCV1: {error}"))
-            })
+        let left_out = [&["outcome_fingerprint"], UNSIGNED_OUTCOME_FIELDS].concat();
+        portable_signature(self, &left_out, "training outcome")
+    }
+
+    /// The outcome with the signature of its content, once it is checked.
+    pub(crate) fn signed(mut self) -> Result<Self> {
+        self.outcome_fingerprint = self.compute_fingerprint()?;
+        self.validate_structure()?;
+        Ok(self)
     }
 
     pub fn data_identities_fingerprint(&self) -> Result<String> {
-        tcv1_fingerprint(&self.data_identities, "training outcome data identities")
+        signature(&self.data_identities, &[], "training outcome data identities")
     }
 
     pub fn execution_bundle_fingerprint(&self) -> Result<String> {
-        tcv1_fingerprint(&self.execution_bundle, "training outcome execution bundle")
+        signature(&self.execution_bundle, &[], "training outcome execution bundle")
     }
 
     fn pre_conformal_outcome(&self) -> Result<Self> {
@@ -342,7 +341,7 @@ impl TrainingOutcome {
         source.conformal_calibration = None;
         source.conformal_calibration_replay = None;
         source.execution_bundle.conformal_calibration = None;
-        stabilize_training_outcome_for_tcv1(source)
+        source.signed()
     }
 
     fn pre_conformal_outcome_fingerprint(&self) -> Result<String> {
@@ -419,8 +418,8 @@ impl TrainingOutcome {
         self.execution_bundle.conformal_calibration = Some(calibration.reference()?);
         self.conformal_calibration = Some(calibration);
         self.conformal_calibration_replay = Some(replay);
-        *self = stabilize_training_outcome_for_tcv1(self.clone())?;
-        self.validate()
+        *self = self.clone().signed()?;
+        Ok(())
     }
 
     /// Build the compact cross-link embedded by a portable predictor package.
@@ -467,7 +466,7 @@ impl TrainingOutcome {
         fitted_artifact_mode: FittedArtifactMode,
         artifact_load_mode: ArtifactLoadMode,
     ) -> Result<PortablePredictorPackage> {
-        self.validate()?;
+        self.verify_signature()?;
         let mut template = PredictorTemplate {
             graph: self.effective_plan.graph_plan.graph.clone(),
             campaign: self.effective_plan.campaign.clone(),
@@ -519,16 +518,34 @@ impl TrainingOutcome {
             package_fingerprint: zero_fingerprint(),
         };
         package.package_fingerprint = package.compute_fingerprint()?;
-        package.validate()?;
+        package.validate_content(Some(&self.training_influence))?;
         Ok(package)
     }
 
     pub fn validate(&self) -> Result<()> {
-        self.validate_content(|_| false)
+        self.validate_structure()?;
+        self.validate_stored_averages()?;
+        self.verify_signature()
     }
 
-    // The original fingerprint covers the typed projection too when the two agree.
-    fn validate_content(&self, same: impl FnOnce(&serde_json::Value) -> bool) -> Result<()> {
+    /// The content is still the one that was checked and signed.
+    fn verify_signature(&self) -> Result<()> {
+        if self.outcome_fingerprint != self.compute_fingerprint()? {
+            return contract_error("training outcome fingerprint does not match TCV1 content");
+        }
+        Ok(())
+    }
+
+    /// Score the stored averages again. The run that made them has just done it.
+    fn validate_stored_averages(&self) -> Result<()> {
+        let union = crate::training::training_operator_union_plan(&self.effective_plan)?;
+        let plan = union.as_ref().map_or(&self.effective_plan, |(plan, _)| plan);
+        let score_kinds = self.validation_score_kinds(&plan.graph_plan.graph)?;
+        self.validate_oof_averages(&score_kinds, &self.score_set.validated_reports()?)?;
+        self.validate_ensemble_averages(&score_kinds)
+    }
+
+    fn validate_structure(&self) -> Result<()> {
         if self.schema_version != TRAINING_OUTCOME_SCHEMA_VERSION {
             return contract_error(format!(
                 "training outcome uses unsupported schema_version {}, expected {}",
@@ -557,7 +574,7 @@ impl TrainingOutcome {
         self.effective_plan.validate()?;
         crate::class_vocabulary::validate_class_vocabulary_plan(&self.effective_plan)?;
         if self.effective_plan_fingerprint
-            != tcv1_fingerprint(&self.effective_plan, "training outcome effective plan")?
+            != signature(&self.effective_plan, &[], "training outcome effective plan")?
         {
             return contract_error(
                 "training outcome effective_plan_fingerprint does not match TCV1 plan content",
@@ -602,13 +619,11 @@ impl TrainingOutcome {
         }
 
         self.validate_refit()?;
-        let reports = self.score_set.validated_reports()?;
+        self.score_set.validated_reports()?;
         crate::target_domain::validate_domain_outcome(self)?;
         let union = crate::training::training_operator_union_plan(&self.effective_plan)?;
         let scoring_plan = union.as_ref().map_or(&self.effective_plan, |(plan, _)| plan);
         let score_kinds = self.validation_score_kinds(&scoring_plan.graph_plan.graph)?;
-        self.validate_oof_averages(&score_kinds, &reports)?;
-        self.validate_ensemble_averages(&score_kinds)?;
         if self.score_set.plan_id != self.effective_plan.id {
             return contract_error("training outcome score_set.plan_id does not match plan");
         }
@@ -708,7 +723,7 @@ impl TrainingOutcome {
                 return contract_error("native fold HPO requires V2 completed REFIT outcome");
             }
             if state.provenance.data_identities_fingerprint
-                != tcv1_fingerprint(&self.data_identities, "fold HPO data identities")?
+                != signature(&self.data_identities, &[], "fold HPO data identities")?
                 || state.provenance.training_influence_fingerprint
                     != self.training_influence.manifest_fingerprint
                 || state.provenance.relation_fingerprint
@@ -870,15 +885,6 @@ impl TrainingOutcome {
             );
         }
         validate_sorted_unique_text("training outcome warnings", &self.warnings)?;
-        let portable = without_states(|| serde_json::to_value(self))?;
-        if contains_runtime_handle(&portable) {
-            return contract_error("training outcome must not contain runtime handles");
-        }
-        let verified = same(&portable);
-        drop(portable);
-        if !verified && self.outcome_fingerprint != self.compute_fingerprint()? {
-            return contract_error("training outcome fingerprint does not match TCV1 content");
-        }
         Ok(())
     }
 
