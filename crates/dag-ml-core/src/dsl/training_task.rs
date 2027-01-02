@@ -88,7 +88,7 @@ impl DslTrainingRecipe {
             .tuning
             .as_ref()
             .and_then(|tuning| tuning.metric.as_ref());
-        let metric = crate::metrics::describe_score_metric(selection.or(tuning)?)?;
+        let metric = crate::metrics::describe_score_metric(selection.or(tuning)?.name())?;
         let metric = metric.native_selection?;
         Some(match metric.is_regression() {
             true => TrainingTask::Regression,

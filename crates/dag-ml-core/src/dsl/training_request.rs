@@ -123,8 +123,8 @@ impl Default for DslGenerationOptions {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DslSelectionOptions {
-    /// A metric of this crate, or the name of one that the host gives.
-    pub metric: String,
+    /// A metric of this crate, or one that the host gives.
+    pub metric: DslMetric,
     /// Which values are the best, also written `direction`. A metric of the host needs it.
     #[serde(default, alias = "direction", skip_serializing_if = "Option::is_none")]
     pub objective: Option<MetricObjective>,
@@ -2633,16 +2633,21 @@ pub(super) fn unknown_metric(path: &str, name: &str, advice: &str) -> DagMlError
 pub(super) fn read_metric(
     path: &str,
     key: &str,
-    name: Option<&String>,
+    written: Option<&DslMetric>,
     objective: Option<MetricObjective>,
     default: &SelectionMetric,
 ) -> Result<SelectionMetric> {
-    let metric = match name {
+    let metric = match written.map(|metric| (metric, metric.name())) {
         None => default.clone(),
-        Some(name) => match (known_metric(path, name)?, objective) {
+        Some((written, name)) => match (known_metric(path, name)?, objective) {
+            (Some(_), _) if matches!(written, DslMetric::Host(_)) => {
+                let detail =
+                    format!("the metric `{name}` already exists: give yours another `name`");
+                return Err(refuse(path, "metric", detail));
+            }
             (Some(known), _) => named_metric(known).expect("checked above"),
             (None, Some(objective)) => SelectionMetric {
-                name: name.clone(),
+                name: name.into(),
                 objective,
             },
             (None, None) => {

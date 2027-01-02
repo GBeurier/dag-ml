@@ -62,7 +62,7 @@ pub struct DslTuningOptions {
     pub seed: Option<u64>,
     /// Absent: the metric of `selection`, or the default metric of the task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metric: Option<String>,
+    pub metric: Option<DslMetric>,
     #[serde(
         default,
         deserialize_with = "word",
@@ -332,7 +332,7 @@ impl DslTuningOptions {
     /// The intervals that score the trials. None for a metric of the predictions.
     pub fn intervals(&self) -> Option<IntervalObjective> {
         Some(IntervalObjective {
-            metric: IntervalMetric::named(self.metric.as_deref()?)?,
+            metric: IntervalMetric::named(self.metric.as_ref()?.name())?,
             coverage: self.coverage.unwrap_or(DEFAULT_COVERAGE),
             calibration_sample_ids: self.calibration_sample_ids.iter().cloned().collect(),
         })

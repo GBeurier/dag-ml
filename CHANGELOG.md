@@ -38,7 +38,10 @@
 - `NumericMatrix::values` is `Numbers`, which a copy of a view shares. It was a `Vec<f64>`.
 - A stored model can leave out its samples: their names, groups, folds and measured values. It predicts as before, and a
   new training needs its own data.
-- A metric of the host can rank the variants, choose the refits and lead a search.
+- A metric of the host can rank the variants, choose the refits and lead a search. A recipe names it with what computes it,
+  `{"metric": {"class": "python:lab.cost", "name": "cost", "params": {}}, "direction": "minimize"}`, and
+  `DslTrainingRecipe::host_metrics` lists them.
+- The test rows without a measured value have the weighted mean of the folds too.
 
 ### Removed
 

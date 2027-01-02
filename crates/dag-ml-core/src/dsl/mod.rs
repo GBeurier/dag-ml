@@ -51,6 +51,7 @@ pub(crate) mod finetune;
 mod first_steps;
 mod generation;
 mod group_choices;
+mod host_metric;
 mod host_steps;
 mod keywords;
 mod listed_folds;
@@ -97,6 +98,7 @@ pub use declared_validation::{DeclaredValidation, ValidationChoice, ValidationRo
 pub use fanout::*;
 pub use finetune::DslFinetuneOptions;
 pub use first_steps::take_first_steps;
+pub use host_metric::{DslHostMetric, DslMetric};
 pub use host_steps::{
     reads_predictions, stack_merge, DslExcludeStep, DslHostNeeds, DslTransferStep,
 };

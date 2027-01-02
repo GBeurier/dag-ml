@@ -383,7 +383,10 @@ impl FoldSearcher<'_> {
             ));
         };
         let name = name.clone();
-        let metric = SelectionMetric { name, objective };
+        let metric = SelectionMetric {
+            name: name.name().into(),
+            objective,
+        };
         let paths = options.search.space.keys().collect();
         let grid = options.search.is_grid();
         let grid = grid.then(|| GridProposals::new(&options.search, [(None, paths)]));

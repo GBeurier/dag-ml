@@ -1830,11 +1830,6 @@ pub(crate) fn cross_fold_ensemble_reports(
                 )));
             }
         }
-        let targets =
-            combine_partition_targets(&producer, &port, target_records, partition.clone())?;
-        if targets.unit_ids.is_empty() {
-            continue;
-        }
         let (asked, kind) = scoring.for_output(&producer, &port);
         let binary_targets = scoring.binary_targets(&producer);
         let classification = kind.map_or(default_classification == Some(true), |kind| {
@@ -1874,6 +1869,25 @@ pub(crate) fn cross_fold_ensemble_reports(
             )
         });
         let weights = weights.transpose()?;
+        if let Some(weights) = &weights {
+            let total = weights.iter().sum::<f64>();
+            let folds = blocks.iter().filter_map(|block| block.fold_id.clone());
+            output.fold_weights.push(FoldWeights {
+                producer_node: producer.clone(),
+                producer_port: port.clone(),
+                partition: partition.clone(),
+                weights: folds
+                    .zip(weights)
+                    .map(|(fold, weight)| (fold, weight / total))
+                    .collect(),
+            });
+        }
+        // Rows that nobody measured have weighted predictions, and no score.
+        let targets =
+            combine_partition_targets(&producer, &port, target_records, partition.clone())?;
+        if targets.unit_ids.is_empty() {
+            continue;
+        }
         for (label, weights) in [("avg", None), ("w_avg", weights.as_deref())] {
             if label == "w_avg" && weights.is_none() {
                 continue;
@@ -1895,19 +1909,6 @@ pub(crate) fn cross_fold_ensemble_reports(
             };
             if !test {
                 average.partition = PredictionPartition::Train;
-            }
-            if let Some(weights) = weights {
-                let total = weights.iter().sum::<f64>();
-                let folds = blocks.iter().filter_map(|block| block.fold_id.clone());
-                output.fold_weights.push(FoldWeights {
-                    producer_node: producer.clone(),
-                    producer_port: port.clone(),
-                    partition: average.partition.clone(),
-                    weights: folds
-                        .zip(weights)
-                        .map(|(fold, weight)| (fold, weight / total))
-                        .collect(),
-                });
             }
             output.reports.push(score_sample_block(
                 &average,

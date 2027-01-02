@@ -265,7 +265,7 @@ impl DslFinetuneOptions {
         };
         let admitted = metric.admit(kind);
         admitted.map_err(|error| refuse_finetune(path, refusal_detail(error)))?;
-        search.metric = Some(metric.name);
+        search.metric = Some(metric.name.into());
         search.direction = Some(metric.objective);
         Ok(Self {
             search,

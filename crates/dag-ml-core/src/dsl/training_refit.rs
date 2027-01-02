@@ -1,4 +1,5 @@
 //! The pipelines that a training recipe refits after the cross-validation.
+use super::DslMetric;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
@@ -26,7 +27,7 @@ pub struct DslRankedRefit {
     pub ranking: Option<String>,
     /// Absent: the metric that selects.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub metric: Option<String>,
+    pub metric: Option<DslMetric>,
     /// Which values are the best. A metric of the host needs it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub direction: Option<MetricObjective>,
@@ -124,11 +125,10 @@ fn read_ranked(fields: Map<String, Value>) -> std::result::Result<DslRankedRefit
                      folds, or `mean_val`, the mean of the scores of the folds, not {value}"
                 ))
             }
-            ("metric", Value::String(name)) => refit.metric = Some(name),
             ("metric", value) => {
-                return Err(format!(
-                    "`refit.metric` is the name of a metric, not {value}"
-                ))
+                refit.metric = Some(serde_json::from_value(value.clone()).map_err(|_| {
+                    format!("`refit.metric` is the name of a metric, or one of yours, not {value}")
+                })?);
             }
             ("direction", value) => {
                 refit.direction = Some(serde_json::from_value(value.clone()).map_err(|_| {
